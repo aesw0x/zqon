@@ -6,6 +6,15 @@
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 
+# Keep Room databases (including WorkManager's internal WorkDatabase_Impl) and App Startup initializers
+-keep class * extends androidx.room.RoomDatabase { <init>(); }
+-keep class androidx.work.impl.WorkDatabase_Impl { *; }
+-keep class * extends androidx.work.Worker {
+    public <init>(android.content.Context, androidx.work.WorkerParameters);
+}
+-keep class * extends androidx.work.InputMerger { <init>(); }
+-keep class * extends androidx.startup.Initializer { <init>(); }
+
 # Keep Health Connect client records and platform interop
 -keep class androidx.health.connect.** { *; }
 -dontwarn androidx.health.connect.**
