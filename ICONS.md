@@ -1,0 +1,23 @@
+# zqon Icon System (`ICONS.md`)
+
+- **Origin:** Matched to Frosted Jelly's bundled `HugeIcons` benchmark (`frosted-jelly/.../HugeIcons.kt`) for all custom **zqon** fitness, wellness, and UI icons so every icon across the app shares one cohesive construction grammar.
+- **Rules:**
+  - **Canvas:** `viewBox="0 0 24 24"`, `24dp` base size, `0.5u` / `1u` coordinate grid.
+  - **Live area:** `3..21` (`18×18u`, 75%) for squircle/rectangular containers (`Home`, `Library`, `Calendar`, `Scale`); `2.5..21.5` (`19×19u`, 79%) for circular/organic silhouettes (`Settings`, `Moon`, `SleepTimer`, `Flame`, `WaterDrop`).
+  - **Construction:**
+    - Outline icons: stroked paths (`fill="none"`, `stroke="currentColor"`).
+    - `*Filled` / `CheckCircle` twins: solid filled outer silhouette (`fill="currentColor"`, `stroke="none"`, `fill-rule="evenodd"`) matching the outline sibling's exact outer contour, with `2u`-wide rounded negative-space cutouts (`HugeIcons.HomeFilled` style).
+  - **Weight:** Uniform `stroke-width="2"` (`0.083W`).
+  - **Ends & corners:** `stroke-linecap="round"`, `stroke-linejoin="round"`; continuous cubic superellipse/squircle curves on containers (no boxy 90° corners); soft curved Bezier apex on chevrons (matching `HugeIcons.ArrowLeft`).
+  - **Minimum gaps:** `>= 1.5u` open gap between adjacent strokes or inside negative-space cutouts so nothing fuses at `24px` or `18–22dp` UI sizes.
+  - **Color:** `currentColor` only. No `<mask>`, `<clipPath>`, `<pattern>`, `<filter>`, or gradient IDs.
+- **Sizes:** Displayed at `18–24dp` (navigation bar `24dp`, buttons `18–22dp`, pills/badges `16dp`, workout queue circles `24dp`); verified via `sheet.mjs` at `24px` (light & `--dark`).
+- **Shared parts:**
+  - Curved `HugeIcons` chevron arc (`9,6 -> 15,12 -> 9,18` mirror/rotations of `ArrowLeft`) shared across `ChevronRight`, `ArrowUp`, `ArrowDown`, and `ArrowForward`.
+  - Continuous squircle `3.5..20.5` calendar frame + top binder pins (`x=8,16`) + `y=9` header divider shared between `CalendarToday` and `CalendarMonth`.
+- **Decisions:**
+  - Horizontal rounded dumbbell for `Workouts` (instead of 45° diagonal) to align cleanly on the 24px pixel grid.
+  - Rounded `2.0`-stroke `Sprint` with dual horizontal speed dashes (replacing the thick black filled silhouette) so active-workout circles match `HugeIcons` weight.
+  - `Bedtime` pairs a softer crescent moon with two small sparkles so it stays visually distinct from `HugeIcons.Moon` (`DarkMode`).
+  - Added 13 exercise equipment, modality & combat icons (`Barbell`, `Kettlebell`, `Cable`, `Machine`, `PullupBar`, `Core`, `ResistanceBand`, `MedicineBall`, `BoxingGlove`, `PunchingBag`, `JumpRope`, `Bike`, `Swim`), 3 martial-arts icons (`MartialArts`, `Grappling`, `MartialWeapons`), and `BarcodeScanner` using open `2u`-stroked silhouettes (`>= 1.5u` gaps) so Active Workout queue circles and Add Food controls stay crisp at `24dp`.
+- **Neighbors:** `HugeIcons.Home`, `HugeIcons.HomeFilled`, `HugeIcons.Settings`, `HugeIcons.SleepTimer`, `HugeIcons.Add`, `HugeIcons.ArrowLeft`.

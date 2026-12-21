@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Transparent 1x1 placeholder so Android 12+ doesn't flash the static launcher icon
+     before our Compose AnimatedSplashScreen draws the Soft-Corner Twin-Z mark. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android">
+    <size android:width="1dp" android:height="1dp" />
+    <solid android:color="@android:color/transparent" />
+</shape>

@@ -1,0 +1,101 @@
+<resources>
+    <string name="app_name">zqon</string>
+    <color name="frosted_background">#FCF8F9</color>
+    <color name="ic_launcher_background">#000000</color>
+
+    <!-- Workout Home header -->
+    <string name="cd_more_options">More options</string>
+    <string name="menu_weekly_history">Weekly History</string>
+    <string name="menu_muscle_targets">Muscle Targets</string>
+
+    <!-- Hero muscle map -->
+    <string name="muscle_shoulders">Shoulders</string>
+    <string name="muscle_chest">Chest</string>
+    <string name="muscle_core">Core</string>
+
+    <!-- Today's scheduled split -->
+    <string name="today_plan_badge">Plan</string>
+
+    <!-- Quick workouts -->
+    <string name="quick_workouts_title">Quick Workouts</string>
+    <string name="quick_workouts_hint">Swipe</string>
+
+    <!-- Weekly stats card -->
+    <string name="stats_eyebrow">Weekly Activity</string>
+    <string name="stats_title">Stats</string>
+
+    <!-- Floating bottom navigation -->
+    <string name="nav_home">Home</string>
+    <string name="nav_workouts">Workouts</string>
+    <string name="nav_nutrition">Nutrition</string>
+    <string name="nav_mindfulness">Mindfulness</string>
+    <string name="nav_profile">Profile</string>
+
+    <!-- Secondary tabs & sheets -->
+    <string name="sheet_close">Done</string>
+    <string name="menu_light_mode">Light mode</string>
+    <string name="menu_dark_mode">Dark mode</string>
+    <string name="dark_mode_label">Dark mode</string>
+
+    <!-- Workouts screen -->
+    <string name="workouts_eyebrow">Library</string>
+    <string name="workouts_title">Workouts</string>
+    <string name="menu_weekly_plan">Weekly Plan</string>
+    <string name="menu_create_workout">Create Workout</string>
+    <string name="workout_category_all">All</string>
+    <string name="workout_category_strength">Strength</string>
+    <string name="workout_category_hiit">HIIT</string>
+    <string name="workout_category_core">Core</string>
+    <string name="workout_category_mobility">Mobility</string>
+    <string name="workouts_recommended_eyebrow">Recommended Next</string>
+    <string name="workouts_start_session">Start Session</string>
+    <string name="workouts_weekly_plan_title">Weekly Plan</string>
+    <string name="workouts_sessions_title">Quick &amp; Full Sessions</string>
+    <string name="workouts_new_action">New</string>
+    <string name="workouts_empty_category">No sessions in this category yet.</string>
+
+    <!-- Stats screen -->
+    <string name="stats_screen_eyebrow">This Week</string>
+    <string name="stats_screen_title">Stats</string>
+    <string name="stats_active_time_label">Active Time</string>
+    <string name="stats_calories_label">Calories</string>
+    <string name="stats_daily_minutes_eyebrow">Daily Minutes</string>
+    <string name="stats_activity_title">Activity</string>
+    <string name="stats_muscle_split_title">Muscle Split</string>
+
+    <!-- Profile screen -->
+    <string name="profile_eyebrow">Account</string>
+    <string name="profile_title">Profile</string>
+    <string name="cd_profile_avatar">Profile avatar</string>
+    <string name="profile_stat_workouts_label">Workouts</string>
+    <string name="profile_stat_streak_label">Streak</string>
+    <string name="profile_stat_weight_kg_label">Weight kg</string>
+    <string name="profile_stat_weight_lb_label">Weight lb</string>
+    <string name="profile_preferences_title">Preferences</string>
+    <string name="pref_rest_timer_title">Rest Timer Sound</string>
+    <string name="pref_health_sync_title">Health Sync</string>
+    <string name="pref_health_sync_subtitle">Auto-log heart rate &amp; kcal</string>
+    <string name="pref_weight_units_title">Weight Units</string>
+    <string name="pref_weight_units_metric">Metric (kg)</string>
+    <string name="pref_weight_units_imperial">Imperial (lb)</string>
+    <string name="pref_unit_kg">kg</string>
+    <string name="pref_unit_lb">lb</string>
+    <string name="pref_dark_mode_subtitle_on">True black surface</string>
+    <string name="pref_dark_mode_subtitle_off">Warm light surface</string>
+    <string name="menu_weekly_goal">Weekly Goal</string>
+    <string name="profile_goal_sheet_title">Weekly Goal</string>
+    <string name="profile_goal_sheet_subtitle">Choose how many sessions you target each week</string>
+
+    <!-- Onboarding screen -->
+    <string name="onboarding_skip">Skip</string>
+    <string name="onboarding_model_cd">3D anatomical muscle map preview</string>
+    <string name="onboarding_headline">Train with clarity</string>
+    <string name="onboarding_subheadline">Pick your main focus so your weekly muscle map and routines stay balanced.</string>
+    <string name="onboarding_weekly_target_eyebrow">Weekly Target</string>
+    <string name="onboarding_get_started">Get Started</string>
+
+    <!-- Muscle Targets screen -->
+    <string name="muscle_targets_eyebrow">Weekly Goals</string>
+    <string name="muscle_targets_weekly_volume">Weekly Volume</string>
+    <string name="muscle_targets_goal_met">Goal met</string>
+</resources>

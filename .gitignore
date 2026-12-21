@@ -1,0 +1,37 @@
+*.iml
+.gradle/
+.kotlin/
+local.properties
+.idea/
+.DS_Store
+build/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Signing & secrets
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+.env
+.env.*
+secrets.properties
+keystore.properties
+
+# Local AI / agent tooling
+.aistudio/
+.agents/
+skills-lock.json
+
+# Large unreferenced raw source images and AI Studio mockups
+/female back.png
+/female front.png
+/male back.png
+/male front.png
+/assets/processed/
+/assets/source/
+/assets/Model images/
+/public/
