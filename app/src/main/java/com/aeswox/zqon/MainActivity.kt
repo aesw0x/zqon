@@ -1334,6 +1334,7 @@ private fun ZyqonLoadedApp(
                                 onSelectTrainingFocus = store::setTrainingFocus,
                                 onSelectTrainingPhase = store::setTrainingPhase,
                                 onSelectExperienceLevel = store::setExperienceLevel,
+                                onSelectMartialArts = store::setSelectedMartialArts,
                                 onApplySmartNutritionGoals = { cal, p, c, f ->
                                     store.updateNutritionGoals(cal, p, c, f)
                                 },

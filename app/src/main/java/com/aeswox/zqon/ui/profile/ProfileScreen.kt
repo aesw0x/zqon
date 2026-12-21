@@ -69,6 +69,7 @@ import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.R
 import com.aeswox.zqon.data.ExperienceLevel
+import com.aeswox.zqon.data.MartialArtStyle
 import com.aeswox.zqon.data.TrainingFocus
 import com.aeswox.zqon.data.TrainingPhase
 import com.aeswox.zqon.data.ZyqonAppState
@@ -111,6 +112,7 @@ private enum class ProfileSheet {
     Birthday,
     TrainingFocusPicker,
     ExperienceLevelPicker,
+    MartialArtsPicker,
     SmartNutrition,
 }
 
@@ -132,6 +134,7 @@ fun ProfileScreen(
     onSelectTrainingFocus: (TrainingFocus) -> Unit,
     onSelectTrainingPhase: (TrainingPhase) -> Unit,
     onSelectExperienceLevel: (ExperienceLevel) -> Unit,
+    onSelectMartialArts: (Set<MartialArtStyle>) -> Unit = {},
     onApplySmartNutritionGoals: (Int, Int, Int, Int) -> Unit,
     onSelectWeeklyGoal: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -371,6 +374,23 @@ fun ProfileScreen(
                                 badgeText = appState.experienceLevel.label,
                                 onClick = { activeSheet = ProfileSheet.ExperienceLevelPicker },
                                 modifier = Modifier.testTag("profile_experience_row"),
+                            )
+
+                            HorizontalDivider(thickness = 1.dp, color = dividerColor)
+
+                            val maCount = prefs.selectedMartialArts.size
+                            ZyqonPreferenceBadgeRow(
+                                title = "Martial Arts Styles",
+                                subtitle = if (maCount == 0) {
+                                    "Choose styles to bundle with training"
+                                } else {
+                                    prefs.selectedMartialArts.take(3).joinToString(", ") { it.label } +
+                                        if (maCount > 3) " +${maCount - 3} more" else ""
+                                },
+                                icon = ZyqonIcons.FitnessCenter,
+                                badgeText = if (maCount == 0) "None" else "$maCount selected",
+                                onClick = { activeSheet = ProfileSheet.MartialArtsPicker },
+                                modifier = Modifier.testTag("profile_martial_arts_row"),
                             )
 
                             HorizontalDivider(thickness = 1.dp, color = dividerColor)
@@ -720,6 +740,37 @@ fun ProfileScreen(
                                 label = level.label,
                                 selected = appState.experienceLevel == level,
                                 onClick = { onSelectExperienceLevel(level) },
+                                modifier = Modifier.heightIn(min = FrostedSize.minimumTouchTarget),
+                            )
+                        }
+                    }
+                }
+            }
+
+            ProfileSheet.MartialArtsPicker -> {
+                ZyqonSheetContainer(
+                    title = "Martial Arts Styles",
+                    subtitle = "All chosen styles are paired with matching muscle-group days",
+                    primaryActionText = "Done",
+                    onPrimaryAction = { activeSheet = null },
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                    ) {
+                        MartialArtStyle.entries.forEach { style ->
+                            val isSelected = style in prefs.selectedMartialArts
+                            ZyqonFilterChip(
+                                label = style.label,
+                                selected = isSelected,
+                                onClick = {
+                                    val next = if (isSelected) {
+                                        prefs.selectedMartialArts - style
+                                    } else {
+                                        prefs.selectedMartialArts + style
+                                    }
+                                    onSelectMartialArts(next)
+                                },
                                 modifier = Modifier.heightIn(min = FrostedSize.minimumTouchTarget),
                             )
                         }

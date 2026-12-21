@@ -91,9 +91,11 @@ import com.aeswox.zqon.R
 import com.aeswox.zqon.data.ExperienceLevel
 import com.aeswox.zqon.data.GoalPace
 import com.aeswox.zqon.data.GymAccessMode
+import com.aeswox.zqon.data.MartialArtStyle
 import com.aeswox.zqon.data.OnboardingGoal
 import com.aeswox.zqon.data.OnboardingLogic
 import com.aeswox.zqon.data.OnboardingResult
+import com.aeswox.zqon.data.TrainingPhase
 import com.aeswox.zqon.data.WeeklyPlanPreset
 import com.aeswox.zqon.data.ZyqonAppState
 import com.aeswox.zqon.data.computeAgeFromBirthday
@@ -175,6 +177,10 @@ fun OnboardingScreen(
     var ownedEquipmentCsv by rememberSaveable {
         mutableStateOf(appState.preferences.ownedEquipment.joinToString(","))
     }
+    var selectedMartialArtsCsv by rememberSaveable {
+        mutableStateOf(appState.preferences.selectedMartialArts.joinToString(",") { it.name })
+    }
+    var showAllMartialArts by rememberSaveable { mutableStateOf(false) }
     var equipmentQuery by rememberSaveable { mutableStateOf("") }
     var selectedPresetId by rememberSaveable { mutableStateOf<String?>(null) }
     var expandedPresetId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -192,15 +198,23 @@ fun OnboardingScreen(
     val ownedEquipment = remember(ownedEquipmentCsv) {
         ownedEquipmentCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
     }
+    val selectedMartialArts = remember(selectedMartialArtsCsv) {
+        selectedMartialArtsCsv.split(',')
+            .mapNotNull { raw -> MartialArtStyle.entries.firstOrNull { it.name == raw } }
+            .toSet()
+    }
 
     val derivedPhase = remember(bodyWeightKg, targetWeightKg, selectedGoals) {
         OnboardingLogic.deriveTrainingPhase(bodyWeightKg, targetWeightKg, selectedGoals)
     }
+    val isRecomp = remember(bodyWeightKg, targetWeightKg, selectedGoals) {
+        OnboardingLogic.isRecompSelection(bodyWeightKg, targetWeightKg, selectedGoals)
+    }
     val derivedFocus = remember(selectedGoals) {
         OnboardingLogic.derivePrimaryFocus(selectedGoals)
     }
-    val effectiveCalDelta = remember(bodyWeightKg, targetWeightKg, derivedPhase, selectedPace) {
-        OnboardingLogic.effectiveCalorieDelta(bodyWeightKg, targetWeightKg, derivedPhase, selectedPace)
+    val effectiveCalDelta = remember(bodyWeightKg, targetWeightKg, derivedPhase, selectedPace, selectedGoals) {
+        OnboardingLogic.effectiveCalorieDelta(bodyWeightKg, targetWeightKg, derivedPhase, selectedPace, selectedGoals)
     }
     val estimatedWeeks = remember(bodyWeightKg, targetWeightKg, selectedPace) {
         OnboardingLogic.estimateGoalWeeks(bodyWeightKg, targetWeightKg, selectedPace)
@@ -215,6 +229,7 @@ fun OnboardingScreen(
         derivedFocus,
         derivedPhase,
         effectiveCalDelta,
+        isRecomp,
     ) {
         estimateSmartNutritionGoals(
             gender = selectedGender,
@@ -226,21 +241,24 @@ fun OnboardingScreen(
             trainingFocus = derivedFocus,
             trainingPhase = derivedPhase,
             overrideCalorieDelta = effectiveCalDelta,
+            isRecomp = isRecomp,
         )
     }
-    val recommendedHydrationMl = remember(bodyWeightKg) {
-        OnboardingLogic.recommendedHydrationMl(bodyWeightKg)
+    val recommendedHydrationMl = remember(bodyWeightKg, heightCm, weeklyDays) {
+        OnboardingLogic.recommendedHydrationMl(bodyWeightKg, heightCm, weeklyDays)
     }
     val recommendedSetsPerMuscle = remember(selectedExperience) {
         OnboardingLogic.recommendedWeeklySetsForExperience(selectedExperience)
     }
     val rankedPresets = remember(
         appState.weeklyPresets,
+        appState.exerciseLibrary,
         selectedExperience,
         selectedGymAccess,
         ownedEquipment,
         weeklyDays,
         selectedGoals,
+        selectedMartialArts,
     ) {
         OnboardingLogic.rankWeeklyPresetsForOnboarding(
             presets = appState.weeklyPresets,
@@ -249,7 +267,16 @@ fun OnboardingScreen(
             ownedEquipment = ownedEquipment,
             weeklyDays = weeklyDays,
             goals = selectedGoals,
-        )
+        ).map { preset ->
+            OnboardingLogic.integrateMartialArtsIntoPreset(
+                preset = preset,
+                selectedArts = if (OnboardingGoal.MartialArts in selectedGoals) selectedMartialArts else emptySet(),
+                gymAccess = selectedGymAccess,
+                ownedEquipment = ownedEquipment,
+                goals = selectedGoals,
+                exerciseLibrary = appState.exerciseLibrary,
+            )
+        }
     }
     val resolvedPresetId = remember(selectedPresetId, rankedPresets) {
         selectedPresetId?.takeIf { id -> rankedPresets.any { it.id == id } }
@@ -278,6 +305,7 @@ fun OnboardingScreen(
         experienceLevel = selectedExperience,
         gymAccessMode = selectedGymAccess,
         ownedEquipment = if (selectedGymAccess == GymAccessMode.HomeGear) ownedEquipment else emptySet(),
+        selectedMartialArts = if (OnboardingGoal.MartialArts in selectedGoals) selectedMartialArts else emptySet(),
         selectedPresetId = resolvedPresetId,
         applySmartNutrition = applySmartNutrition,
         scaleMuscleTargets = true,
@@ -423,10 +451,31 @@ fun OnboardingScreen(
                                     }
                                     goalsCsv = next.joinToString(",") { it.name }
                                 },
+                                selectedMartialArts = selectedMartialArts,
+                                onToggleMartialArt = { style ->
+                                    val next = if (style in selectedMartialArts) {
+                                        selectedMartialArts - style
+                                    } else {
+                                        selectedMartialArts + style
+                                    }
+                                    selectedMartialArtsCsv = next.joinToString(",") { it.name }
+                                },
+                                showAllMartialArts = showAllMartialArts,
+                                onToggleShowAllMartialArts = { showAllMartialArts = !showAllMartialArts },
                                 selectedPace = selectedPace,
                                 onSelectPace = { paceName = it.name },
                                 estimatedWeeks = estimatedWeeks,
-                                derivedPhaseLabel = derivedPhase.label,
+                                derivedPhaseLabel = if (
+                                    OnboardingGoal.FatLoss in selectedGoals &&
+                                    OnboardingGoal.BuildMuscle in selectedGoals &&
+                                    derivedPhase == TrainingPhase.Maintain
+                                ) {
+                                    "Recomp (High Protein)"
+                                } else {
+                                    derivedPhase.label
+                                },
+                                showFatLossVsBuildNote = OnboardingGoal.FatLoss in selectedGoals &&
+                                    derivedPhase == TrainingPhase.Build,
                                 smartCaloriePreview = smartNutrition.calorieGoal,
                                 smartProteinPreview = smartNutrition.proteinGoalG,
                                 safeFloorClamped = smartNutrition.goalSummary.contains("Safe floor"),
@@ -914,10 +963,15 @@ private fun GoalsAndPlanStepContent(
     onTargetWeightChange: (Double) -> Unit,
     selectedGoals: Set<OnboardingGoal>,
     onToggleGoal: (OnboardingGoal) -> Unit,
+    selectedMartialArts: Set<MartialArtStyle>,
+    onToggleMartialArt: (MartialArtStyle) -> Unit,
+    showAllMartialArts: Boolean,
+    onToggleShowAllMartialArts: () -> Unit,
     selectedPace: GoalPace,
     onSelectPace: (GoalPace) -> Unit,
     estimatedWeeks: Int?,
     derivedPhaseLabel: String,
+    showFatLossVsBuildNote: Boolean,
     smartCaloriePreview: Int,
     smartProteinPreview: Int,
     safeFloorClamped: Boolean,
@@ -956,6 +1010,62 @@ private fun GoalsAndPlanStepContent(
                     onClick = { onToggleGoal(goal) },
                     modifier = Modifier.testTag("onboarding_goal_${goal.name.lowercase()}"),
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = OnboardingGoal.MartialArts in selectedGoals,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            FrostedQuietCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(FrostedSpacing.pageGutter),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.sm)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xxs)) {
+                        Text(
+                            text = "Martial Arts Styles",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Bundled with matching muscle-group days",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    val visibleStyles = if (showAllMartialArts) {
+                        MartialArtStyle.entries
+                    } else {
+                        MartialArtStyle.entries.filter { it.popular || it in selectedMartialArts }
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                    ) {
+                        visibleStyles.forEach { style ->
+                            ZyqonFilterChip(
+                                label = style.label,
+                                selected = style in selectedMartialArts,
+                                onClick = { onToggleMartialArt(style) },
+                                modifier = Modifier.testTag("onboarding_ma_${style.name.lowercase()}"),
+                            )
+                        }
+                    }
+                    ZyqonSecondaryPillButton(
+                        text = if (showAllMartialArts) "Show fewer styles" else "Show all styles",
+                        onClick = onToggleShowAllMartialArts,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (OnboardingGoal.FatLoss in selectedGoals && selectedMartialArts.any { it.isHighIntensityFatBurn }) {
+                        Text(
+                            text = "High-intensity rounds will double as your fat-loss conditioning.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -1019,6 +1129,27 @@ private fun GoalsAndPlanStepContent(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        if (showFatLossVsBuildNote) {
+                            Text(
+                                text = "Target weight is above current weight, so this uses a lean surplus. Lower target weight to prioritize fat loss.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (!hasWeightDelta) {
+                    Text(
+                        text = "~${formatCommaNumber(smartCaloriePreview)} kcal/day · ${smartProteinPreview}g protein",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (safeFloorClamped) {
+                        Text(
+                            text = "Calorie floor applied for safe, sustainable progress.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
             }

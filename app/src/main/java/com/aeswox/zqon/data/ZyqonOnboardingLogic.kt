@@ -20,6 +20,7 @@ data class OnboardingResult(
     val experienceLevel: ExperienceLevel = ExperienceLevel.Intermediate,
     val gymAccessMode: GymAccessMode = GymAccessMode.FullGym,
     val ownedEquipment: Set<String> = emptySet(),
+    val selectedMartialArts: Set<MartialArtStyle> = emptySet(),
     val selectedPresetId: String? = null,
     val applySmartNutrition: Boolean = true,
     val scaleMuscleTargets: Boolean = true,
@@ -114,15 +115,30 @@ object OnboardingLogic {
         }
     }
 
+    fun isRecompSelection(
+        bodyWeightKg: Double,
+        targetWeightKg: Double,
+        goals: Set<OnboardingGoal>,
+    ): Boolean =
+        abs(targetWeightKg - bodyWeightKg) < 1.0 &&
+            OnboardingGoal.BuildMuscle in goals &&
+            OnboardingGoal.FatLoss in goals
+
     fun effectiveCalorieDelta(
         bodyWeightKg: Double,
         targetWeightKg: Double,
         phase: TrainingPhase,
         pace: GoalPace,
+        goals: Set<OnboardingGoal> = emptySet(),
     ): Int {
         val delta = targetWeightKg - bodyWeightKg
         return when {
-            abs(delta) >= 1.0 -> if (delta < 0) -pace.calorieDeltaAbs else pace.calorieDeltaAbs
+            delta <= -1.0 -> {
+                val kgPerWeek = (bodyWeightKg * pace.cutPctPerWeek).coerceIn(0.2, 1.0)
+                -((kgPerWeek * 7700.0 / 7.0).roundToInt().coerceIn(200, 750))
+            }
+            delta >= 1.0 -> pace.buildSurplusKcal
+            isRecompSelection(bodyWeightKg, targetWeightKg, goals) -> -150
             else -> phase.calorieDelta
         }
     }
@@ -132,9 +148,15 @@ object OnboardingLogic {
         targetWeightKg: Double,
         pace: GoalPace,
     ): Int? {
-        val diff = abs(targetWeightKg - bodyWeightKg)
+        val delta = targetWeightKg - bodyWeightKg
+        val diff = abs(delta)
         if (diff < 1.0) return null
-        return ceil(diff / pace.kgPerWeek.coerceAtLeast(0.1)).toInt().coerceIn(1, 156)
+        val kgPerWeek = if (delta < 0) {
+            (bodyWeightKg * pace.cutPctPerWeek).coerceIn(0.2, 1.0)
+        } else {
+            (pace.buildSurplusKcal * 7.0 / 7700.0).coerceAtLeast(0.1)
+        }
+        return ceil(diff / kgPerWeek).toInt().coerceIn(1, 156)
     }
 
     fun derivePrimaryFocus(goals: Set<OnboardingGoal>): TrainingFocus = when {
@@ -156,8 +178,14 @@ object OnboardingLogic {
         ExperienceLevel.Advanced -> 16
     }
 
-    fun recommendedHydrationMl(bodyWeightKg: Double): Int {
-        val raw = (bodyWeightKg * 35.0).coerceIn(1500.0, 4500.0)
+    fun recommendedHydrationMl(
+        bodyWeightKg: Double,
+        heightCm: Int = 175,
+        weeklyDays: Int = 4,
+    ): Int {
+        val refWeight = referenceBodyWeightKg(bodyWeightKg, heightCm)
+        val activityBonus = if (weeklyDays >= 5) 250.0 else 0.0
+        val raw = (refWeight * 35.0 + activityBonus).coerceIn(1500.0, 4500.0)
         return ((raw + 125.0) / 250.0).toInt() * 250
     }
 
@@ -223,9 +251,9 @@ object OnboardingLogic {
                 }
             }
 
-            // Goal fit
+            // Goal fit (avoid Combat dominating when user selects 4+ "all-rounder" goals)
             if (wantsCombat && id == "preset_combat_5d") {
-                s += 50
+                s += if (goals.size <= 3) 45 else 12
             }
             if (OnboardingGoal.FatLoss in goals || OnboardingGoal.Endurance in goals) {
                 if (id == "preset_combat_5d" || id == "preset_home_bw_4d") s += 10
@@ -240,5 +268,298 @@ object OnboardingLogic {
         }
 
         return presets.sortedByDescending { score(it) }
+    }
+
+    /**
+     * Systematically integrates ALL chosen martial arts into a weekly split preset
+     * by matching each style's primary muscle groups with the corresponding training day
+     * (never capping at 3 and never assigning randomly).
+     */
+    fun integrateMartialArtsIntoPreset(
+        preset: WeeklyPlanPreset,
+        selectedArts: Set<MartialArtStyle>,
+        gymAccess: GymAccessMode,
+        ownedEquipment: Set<String>,
+        goals: Set<OnboardingGoal>,
+        exerciseLibrary: List<ExerciseDefinition>,
+    ): WeeklyPlanPreset {
+        if (selectedArts.isEmpty()) return preset
+        val hasBagAccess = gymAccess == GymAccessMode.FullGym ||
+            ownedEquipment.any { it.equals("Heavy Bag", ignoreCase = true) }
+        val libById = exerciseLibrary.associateBy { it.id }
+        val orderedArts = MartialArtStyle.entries.filter { it in selectedArts }
+        val wantsFatLoss = OnboardingGoal.FatLoss in goals
+
+        fun plannedFor(
+            style: MartialArtStyle,
+            rounds: Int,
+            workSeconds: Int,
+            restSeconds: Int,
+            uidSuffix: String,
+        ): PlannedExercise {
+            val preferredId = if (hasBagAccess && style.bagExerciseId != null && style.bagExerciseId in libById) {
+                style.bagExerciseId
+            } else {
+                style.exerciseId
+            }
+            val resolvedId = when {
+                preferredId in libById -> preferredId
+                style.exerciseId in libById -> style.exerciseId
+                style.secondaryExerciseId != null && style.secondaryExerciseId in libById -> style.secondaryExerciseId
+                else -> preferredId
+            }
+            val resolvedDef = libById[resolvedId]
+            return PlannedExercise(
+                id = "ma_${style.name.lowercase()}_$uidSuffix",
+                exerciseId = resolvedId,
+                name = resolvedDef?.name ?: style.label,
+                trackingMode = ExerciseTrackingMode.TimeBased,
+                sets = rounds,
+                reps = 10,
+                rounds = rounds,
+                workSeconds = workSeconds,
+                restSeconds = restSeconds,
+                iconKey = resolvedDef?.iconKey ?: "sports_mma",
+            )
+        }
+
+        fun roundEstimateMinutes(exercises: List<PlannedExercise>): Int {
+            val secs = exercises.sumOf { ex ->
+                if (ex.trackingMode == ExerciseTrackingMode.TimeBased) {
+                    (ex.rounds.coerceAtLeast(1) * (ex.workSeconds + ex.restSeconds))
+                } else {
+                    ex.sets.coerceAtLeast(1) * (45 + ex.restSeconds)
+                }
+            }
+            return (secs / 60).coerceAtLeast(10)
+        }
+
+        if (preset.id == "preset_combat_5d") {
+            val recoveryArts = orderedArts.filter { it.bucket == MartialArtBucket.RecoveryFlow }
+            val activeArts = orderedArts.filter { it.bucket != MartialArtBucket.RecoveryFlow }
+            val slotArts = listOf(mutableListOf<MartialArtStyle>(), mutableListOf(), mutableListOf())
+            if (activeArts.isNotEmpty()) {
+                val grouped = activeArts.sortedBy { it.bucket.ordinal }
+                grouped.forEachIndexed { idx, art ->
+                    slotArts[idx % 3].add(art)
+                }
+            }
+
+            val rebuiltDays = preset.days.map { day ->
+                when (day.key) {
+                    "mon", "thu", "fri" -> {
+                        val slotIdx = when (day.key) {
+                            "mon" -> 0
+                            "thu" -> 1
+                            else -> 2
+                        }
+                        val assigned = slotArts[slotIdx]
+                        if (assigned.isEmpty()) {
+                            val fallbackArt = activeArts.firstOrNull()
+                            val exList = buildList {
+                                if (fallbackArt != null && fallbackArt.secondaryExerciseId != null && fallbackArt.secondaryExerciseId in libById) {
+                                    val secDef = libById[fallbackArt.secondaryExerciseId]
+                                    add(
+                                        PlannedExercise(
+                                            id = "ma_${fallbackArt.name.lowercase()}_${day.key}_sec",
+                                            exerciseId = fallbackArt.secondaryExerciseId,
+                                            name = secDef?.name ?: "${fallbackArt.label} Drills",
+                                            trackingMode = ExerciseTrackingMode.TimeBased,
+                                            sets = 3,
+                                            reps = 10,
+                                            rounds = 3,
+                                            workSeconds = 120,
+                                            restSeconds = 45,
+                                            iconKey = secDef?.iconKey ?: "sports_mma",
+                                        ),
+                                    )
+                                } else if (fallbackArt != null) {
+                                    add(plannedFor(fallbackArt, rounds = 3, workSeconds = 150, restSeconds = 60, uidSuffix = day.key))
+                                }
+                                if (wantsFatLoss && "burpees" in libById) {
+                                    val bDef = libById["burpees"]
+                                    add(
+                                        PlannedExercise(
+                                            id = "ma_cond_burpees_${day.key}",
+                                            exerciseId = "burpees",
+                                            name = bDef?.name ?: "Burpees",
+                                            trackingMode = ExerciseTrackingMode.TimeBased,
+                                            sets = 3,
+                                            reps = 10,
+                                            rounds = 3,
+                                            workSeconds = 40,
+                                            restSeconds = 20,
+                                            iconKey = bDef?.iconKey ?: "flame",
+                                        ),
+                                    )
+                                }
+                            }
+                            if (exList.isEmpty()) day else day.copy(
+                                title = if (wantsFatLoss) "Combat Conditioning" else "Skills & Drills",
+                                focusLabel = if (wantsFatLoss) "High-Intensity Fat Burn" else "Footwork & Core",
+                                ctaLabel = "Start Session",
+                                exercises = exList,
+                                durationMinutes = roundEstimateMinutes(exList),
+                            )
+                        } else {
+                            val perArtRounds = if (assigned.size >= 2) 2 else 3
+                            val exList = buildList {
+                                assigned.forEachIndexed { i, style ->
+                                    add(
+                                        plannedFor(
+                                            style = style,
+                                            rounds = perArtRounds,
+                                            workSeconds = 180,
+                                            restSeconds = 60,
+                                            uidSuffix = "${day.key}_$i",
+                                        ),
+                                    )
+                                }
+                                val finisherId = when {
+                                    wantsFatLoss && "burpees" in libById -> "burpees"
+                                    "jump_rope" in libById -> "jump_rope"
+                                    "plank" in libById -> "plank"
+                                    else -> null
+                                }
+                                if (finisherId != null && assigned.size == 1) {
+                                    val fDef = libById[finisherId]
+                                    add(
+                                        PlannedExercise(
+                                            id = "ma_finisher_${day.key}",
+                                            exerciseId = finisherId,
+                                            name = fDef?.name ?: finisherId,
+                                            trackingMode = ExerciseTrackingMode.TimeBased,
+                                            sets = 3,
+                                            reps = 10,
+                                            rounds = 3,
+                                            workSeconds = if (finisherId == "jump_rope") 120 else 45,
+                                            restSeconds = 20,
+                                            iconKey = fDef?.iconKey ?: "timer",
+                                        ),
+                                    )
+                                }
+                            }
+                            val label = assigned.joinToString(" + ") { it.label }
+                            val suffix = if (wantsFatLoss && day.key == "fri") " · HIIT" else ""
+                            day.copy(
+                                title = if (label.length <= 26) "$label$suffix" else "${assigned.first().label} + ${assigned.size - 1} more",
+                                focusLabel = assigned.joinToString(" · ") { it.primaryMuscleHint },
+                                ctaLabel = "Start ${assigned.first().label}",
+                                exercises = exList,
+                                durationMinutes = roundEstimateMinutes(exList),
+                            )
+                        }
+                    }
+                    "wed" -> {
+                        if (recoveryArts.isNotEmpty()) {
+                            val exList = buildList {
+                                recoveryArts.forEachIndexed { i, style ->
+                                    add(plannedFor(style, rounds = 1, workSeconds = 900, restSeconds = 0, uidSuffix = "wed_$i"))
+                                }
+                                if ("worlds_greatest_stretch" in libById) {
+                                    val sDef = libById["worlds_greatest_stretch"]
+                                    add(
+                                        PlannedExercise(
+                                            id = "ma_stretch_wed",
+                                            exerciseId = "worlds_greatest_stretch",
+                                            name = sDef?.name ?: "World's Greatest Stretch",
+                                            trackingMode = ExerciseTrackingMode.TimeBased,
+                                            sets = 2,
+                                            reps = 10,
+                                            rounds = 2,
+                                            workSeconds = 45,
+                                            restSeconds = 15,
+                                            iconKey = sDef?.iconKey ?: "self_improvement",
+                                        ),
+                                    )
+                                }
+                            }
+                            day.copy(
+                                title = "${recoveryArts.first().label} & Recovery",
+                                focusLabel = "Flow & Mobility",
+                                exercises = exList,
+                                durationMinutes = roundEstimateMinutes(exList),
+                            )
+                        } else {
+                            val stretchOnly = day.exercises.filterNot { it.exerciseId == "tai_chi" }
+                            if (stretchOnly.isNotEmpty()) day.copy(exercises = stretchOnly) else day
+                        }
+                    }
+                    else -> day
+                }
+            }
+            val descSummary = orderedArts.take(3).joinToString(", ") { it.label } +
+                (if (orderedArts.size > 3) " +${orderedArts.size - 3} more" else "") +
+                " & strength"
+            return preset.copy(description = descSummary, days = rebuiltDays)
+        }
+
+        // Non-combat splits: bundle EVERY selected martial art onto its best muscle-group day!
+        val dayBuckets = preset.days.mapIndexed { idx, day ->
+            val t = day.title.lowercase()
+            val primaryLower = day.exercises.flatMap { ex ->
+                libById[ex.exerciseId]?.primaryMuscles.orEmpty()
+            }.map { it.lowercase() }.toSet()
+            val isPush = "push" in t || ("upper" in t && "a" in t) || ("chest" in primaryLower || "shoulders" in primaryLower || "triceps" in primaryLower)
+            val isPull = "pull" in t || ("upper" in t && "b" in t) || ("lats" in primaryLower || "middle back" in primaryLower || "biceps" in primaryLower)
+            val isLegs = "leg" in t || "lower" in t || ("quadriceps" in primaryLower || "hamstrings" in primaryLower || "glutes" in primaryLower)
+            Triple(idx, day, Triple(isPush && !day.isRecoveryOrRest, isPull && !day.isRecoveryOrRest, isLegs && !day.isRecoveryOrRest))
+        }
+
+        val activeIndices = dayBuckets.filter { !it.second.isRecoveryOrRest && it.second.exercises.isNotEmpty() }.map { it.first }
+        val recoveryIndices = dayBuckets.filter { it.second.isRecoveryOrRest && it.second.exercises.isNotEmpty() }.map { it.first }
+        val pushIndices = dayBuckets.filter { it.third.first }.map { it.first }
+        val pullIndices = dayBuckets.filter { it.third.second }.map { it.first }
+        val legIndices = dayBuckets.filter { it.third.third }.map { it.first }
+
+        if (activeIndices.isEmpty()) return preset
+
+        val additionsByDay = mutableMapOf<Int, MutableList<MartialArtStyle>>()
+        val bucketCursor = mutableMapOf<MartialArtBucket, Int>()
+
+        fun pickTargetDay(style: MartialArtStyle): Int {
+            val candidates = when (style.bucket) {
+                MartialArtBucket.UpperPushStriking -> pushIndices.ifEmpty { activeIndices }
+                MartialArtBucket.PullGrappling -> pullIndices.ifEmpty { activeIndices }
+                MartialArtBucket.LowerKickStriking -> legIndices.ifEmpty { activeIndices }
+                MartialArtBucket.HybridFullBody -> activeIndices
+                MartialArtBucket.RecoveryFlow -> recoveryIndices.ifEmpty { activeIndices.takeLast(1) }
+            }
+            val nextIdx = bucketCursor.getOrDefault(style.bucket, 0)
+            bucketCursor[style.bucket] = nextIdx + 1
+            return candidates[nextIdx % candidates.size]
+        }
+
+        orderedArts.forEach { art ->
+            val targetIdx = pickTargetDay(art)
+            additionsByDay.getOrPut(targetIdx) { mutableListOf() }.add(art)
+        }
+
+        val updatedDays = preset.days.mapIndexed { idx, day ->
+            val arts = additionsByDay[idx] ?: return@mapIndexed day
+            val existingIds = day.exercises.map { it.exerciseId }.toSet()
+            val rounds = if (arts.size >= 2) 2 else 3
+            val newPlanned = arts.mapIndexedNotNull { i, style ->
+                val workSec = if (style.bucket == MartialArtBucket.RecoveryFlow) 300 else if (wantsFatLoss) 180 else 150
+                val p = plannedFor(
+                    style = style,
+                    rounds = rounds,
+                    workSeconds = workSec,
+                    restSeconds = if (style.bucket == MartialArtBucket.RecoveryFlow) 0 else 60,
+                    uidSuffix = "${day.key}_$i",
+                )
+                if (p.exerciseId in existingIds) null else p
+            }
+            if (newPlanned.isEmpty()) return@mapIndexed day
+            val combined = day.exercises + newPlanned
+            val artTag = arts.joinToString(" & ") { it.label }
+            val updatedFocus = if (day.focusLabel.isBlank()) artTag else "${day.focusLabel} · $artTag"
+            day.copy(
+                exercises = combined,
+                focusLabel = updatedFocus,
+                durationMinutes = (day.durationMinutes + roundEstimateMinutes(newPlanned)).coerceAtMost(120),
+            )
+        }
+        return preset.copy(days = updatedDays)
     }
 }

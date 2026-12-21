@@ -66,10 +66,52 @@ enum class GymAccessMode(val label: String, val subtitle: String) {
     BodyweightOnly("Bodyweight Only", "No equipment needed"),
 }
 
-enum class GoalPace(val label: String, val kgPerWeek: Double, val calorieDeltaAbs: Int) {
-    Gentle("Gentle", 0.25, 250),
-    Steady("Steady", 0.5, 400),
-    Focused("Focused", 0.75, 550),
+enum class MartialArtBucket {
+    UpperPushStriking,
+    LowerKickStriking,
+    PullGrappling,
+    HybridFullBody,
+    RecoveryFlow,
+}
+
+enum class MartialArtStyle(
+    val label: String,
+    val bucket: MartialArtBucket,
+    val popular: Boolean,
+    val isHighIntensityFatBurn: Boolean,
+    val primaryMuscleHint: String,
+    val exerciseId: String,
+    val bagExerciseId: String? = null,
+    val secondaryExerciseId: String? = null,
+) {
+    Boxing("Boxing", MartialArtBucket.UpperPushStriking, true, true, "Shoulders & Core", "shadow_boxing", "heavy_bag_boxing_rounds", "boxing_footwork_drills"),
+    MuayThai("Muay Thai", MartialArtBucket.LowerKickStriking, true, true, "Legs, Core & Shoulders", "muay_thai_knees_elbows", "muay_thai_pads_clinch"),
+    Kickboxing("Kickboxing", MartialArtBucket.LowerKickStriking, true, true, "Quads & Core", "kickboxing_heavy_bag_rounds", null, "sanda_kickboxing"),
+    BJJ("BJJ", MartialArtBucket.PullGrappling, true, true, "Lats, Forearms & Core", "brazilian_jiu_jitsu"),
+    Wrestling("Wrestling", MartialArtBucket.PullGrappling, true, true, "Back, Glutes & Traps", "wrestling_freestyle_greco"),
+    Judo("Judo", MartialArtBucket.PullGrappling, true, true, "Lats, Forearms & Legs", "judo"),
+    MMA("MMA", MartialArtBucket.HybridFullBody, true, true, "Full Body & Conditioning", "mma_mixed_martial_arts"),
+    Kalaripayattu("Kalaripayattu", MartialArtBucket.LowerKickStriking, true, true, "Legs, Core & Shoulders", "kalaripayattu"),
+    Karate("Karate", MartialArtBucket.LowerKickStriking, true, true, "Legs, Core & Shoulders", "karate"),
+    Taekwondo("Taekwondo", MartialArtBucket.LowerKickStriking, true, true, "Quads, Glutes & Calves", "taekwondo"),
+    KravMaga("Krav Maga", MartialArtBucket.HybridFullBody, false, true, "Full Body & Core", "krav_maga"),
+    KungFu("Kung Fu / Wushu", MartialArtBucket.LowerKickStriking, false, true, "Legs, Core & Shoulders", "kung_fu_wushu"),
+    WingChun("Wing Chun", MartialArtBucket.UpperPushStriking, false, true, "Shoulders, Triceps & Forearms", "wing_chun"),
+    Capoeira("Capoeira", MartialArtBucket.LowerKickStriking, false, true, "Legs, Shoulders & Core", "capoeira"),
+    Sambo("Sambo", MartialArtBucket.PullGrappling, false, true, "Lats, Forearms & Legs", "sambo"),
+    TaiChi("Tai Chi", MartialArtBucket.RecoveryFlow, false, false, "Balance & Mobility", "tai_chi"),
+}
+
+enum class GoalPace(
+    val label: String,
+    val kgPerWeek: Double,
+    val calorieDeltaAbs: Int,
+    val cutPctPerWeek: Double,
+    val buildSurplusKcal: Int,
+) {
+    Gentle("Gentle", 0.25, 250, cutPctPerWeek = 0.005, buildSurplusKcal = 150),
+    Steady("Steady", 0.5, 400, cutPctPerWeek = 0.0075, buildSurplusKcal = 250),
+    Focused("Focused", 0.75, 550, cutPctPerWeek = 0.010, buildSurplusKcal = 350),
 }
 
 enum class PostWorkoutMood(val label: String) {
@@ -85,9 +127,9 @@ enum class TrainingPhase(
     val calorieDelta: Int,
     val proteinPerKg: Double,
 ) {
-    Build("Build", "Lean surplus (+250 kcal) · ~2.0 g/kg protein", 250, 2.0),
+    Build("Build", "Lean surplus (+250 kcal) · ~1.8 g/kg protein", 250, 1.8),
     Maintain("Maintain", "Maintenance calories · ~1.8 g/kg protein", 0, 1.8),
-    Cut("Cut", "Moderate deficit (-400 kcal) · ~2.1 g/kg protein", -400, 2.1),
+    Cut("Cut", "Moderate deficit (-400 kcal) · ~2.2 g/kg protein", -400, 2.2),
 }
 
 @Immutable
@@ -596,10 +638,11 @@ data class UserPreferencesState(
     val trainingFocus: TrainingFocus = TrainingFocus.BuildStrength,
     val trainingPhase: TrainingPhase = TrainingPhase.Maintain,
     val athleteGender: AthleteGender = AthleteGender.Male,
-    val bodyVisualStyle: BodyVisualStyle = BodyVisualStyle.Model,
+    val bodyVisualStyle: BodyVisualStyle = BodyVisualStyle.MuscleMap,
     val onboardingGoals: Set<OnboardingGoal> = emptySet(),
     val gymAccessMode: GymAccessMode = GymAccessMode.FullGym,
     val ownedEquipment: Set<String> = emptySet(),
+    val selectedMartialArts: Set<MartialArtStyle> = emptySet(),
     val goalPace: GoalPace = GoalPace.Steady,
 )
 
@@ -985,6 +1028,62 @@ fun formatClock12h(hour24: Int, minute: Int): String {
     return "$h12:${normM.toString().padStart(2, '0')} $period"
 }
 
+/**
+ * Returns the reference body weight used for protein & hydration scaling.
+ * For BMI > 27.5, uses clinical Adjusted Body Weight (IBW + 0.4 * (TBW - IBW))
+ * to avoid over-prescribing protein on excess adipose tissue while still
+ * supporting adaptive lean mass (ISSN 2017 / clinical sports dietetics).
+ */
+fun referenceBodyWeightKg(bodyWeightKg: Double, heightCm: Int): Double {
+    val safeHeightCm = heightCm.coerceIn(120, 230)
+    val heightM = safeHeightCm / 100.0
+    val bmi = bodyWeightKg / (heightM * heightM)
+    if (bmi <= 27.5) return bodyWeightKg
+    val ibw = 24.0 * heightM * heightM
+    val adjBw = ibw + 0.4 * (bodyWeightKg - ibw)
+    return adjBw.coerceIn(ibw, bodyWeightKg)
+}
+
+/**
+ * Estimates workout energy expenditure using 2024 Compendium of Physical Activities METs
+ * and the ACSM metabolic equation: kcal/min = MET * 3.5 * bodyWeightKg / 200.
+ */
+fun estimateWorkoutCalories(
+    category: WorkoutCategory,
+    bodyWeightKg: Double,
+    elapsedSeconds: Int,
+    setsDone: Int,
+    routineTitle: String = "",
+): Int {
+    if (setsDone <= 0 && elapsedSeconds < 10) return 0
+    val normTitle = routineTitle.lowercase()
+    val isCombat = listOf(
+        "boxing",
+        "kickboxing",
+        "muay thai",
+        "bjj",
+        "judo",
+        "karate",
+        "taekwondo",
+        "wrestling",
+        "mma",
+        "kalaripayattu",
+        "martial",
+        "shadowbox",
+        "heavy bag",
+    ).any { it in normTitle }
+    val met = when {
+        isCombat -> 7.8
+        category == WorkoutCategory.HIIT -> 8.0
+        category == WorkoutCategory.Strength -> 4.5
+        category == WorkoutCategory.Core -> 3.8
+        category == WorkoutCategory.Mobility -> 2.8
+        else -> 4.5
+    }
+    val minutes = elapsedSeconds / 60.0
+    return ((met * 3.5 * bodyWeightKg / 200.0) * minutes).roundToInt().coerceAtLeast(1)
+}
+
 fun estimateSmartNutritionGoals(
     gender: AthleteGender,
     ageYears: Int,
@@ -995,6 +1094,7 @@ fun estimateSmartNutritionGoals(
     trainingFocus: TrainingFocus,
     trainingPhase: TrainingPhase = TrainingPhase.Maintain,
     overrideCalorieDelta: Int? = null,
+    isRecomp: Boolean = false,
 ): SmartNutritionSuggestion {
     val sexOffset = if (gender == AthleteGender.Male) 5.0 else -161.0
     val bmr = ((10.0 * bodyWeightKg) + (6.25 * heightCm) - (5.0 * ageYears) + sexOffset)
@@ -1002,33 +1102,61 @@ fun estimateSmartNutritionGoals(
         .coerceIn(1000, 3500)
     val activityMultiplier = when {
         weeklyWorkouts <= 1 -> 1.25
-        weeklyWorkouts <= 3 -> 1.42
+        weeklyWorkouts <= 3 -> 1.40
         weeklyWorkouts <= 5 -> 1.55
-        else -> 1.72
+        else -> 1.70
     }
     val tdee = (bmr * activityMultiplier).roundToInt()
-    val calDelta = overrideCalorieDelta ?: trainingPhase.calorieDelta
+    val requestedDelta = overrideCalorieDelta ?: if (isRecomp) -150 else trainingPhase.calorieDelta
+    val maxDeficit = -(tdee * 0.25).roundToInt()
+    val wasDeficitCapped = requestedDelta < maxDeficit
+    val calDelta = requestedDelta.coerceIn(maxDeficit, 500)
     val minFloor = if (gender == AthleteGender.Female) 1200 else 1500
     val unclamped = tdee + calDelta
     val rawCal = unclamped.coerceIn(minFloor, 5000)
-    val calorieGoal = ((rawCal + 25) / 50) * 50
+    val baseCalorieGoal = ((rawCal + 25) / 50) * 50
     val wasClamped = unclamped < minFloor
-    val summary = buildString {
-        append("${trainingPhase.label} phase · ${trainingPhase.subtitle}")
-        if (wasClamped) {
-            append(" · Safe floor applied ($minFloor kcal)")
-        }
-    }
-    val baseProteinPerKg = trainingPhase.proteinPerKg
-    val proteinPerKg = if (trainingFocus == TrainingFocus.StayConsistent) {
+
+    val refWeight = referenceBodyWeightKg(bodyWeightKg, heightCm)
+    val baseProteinPerKg = if (isRecomp) 2.2 else trainingPhase.proteinPerKg
+    val proteinPerKg = if (trainingFocus == TrainingFocus.StayConsistent && !isRecomp) {
         (baseProteinPerKg - 0.1).coerceAtLeast(1.6)
     } else {
         baseProteinPerKg
     }
-    val proteinGoalG = (bodyWeightKg * proteinPerKg).roundToInt().coerceIn(50, 300)
-    val fatGoalG = ((calorieGoal * 0.25) / 9.0).roundToInt().coerceIn(30, 180)
-    val remainingCal = (calorieGoal - (proteinGoalG * 4) - (fatGoalG * 9)).coerceAtLeast(200)
+    val proteinGoalG = (refWeight * proteinPerKg).roundToInt().coerceIn(50, 260)
+
+    // Hormone-safe fat floor (Helms et al. 2014): >= ~0.6 g/kg reference BW (min 40g), targeting 25% kcal
+    val minFatG = (refWeight * 0.6).roundToInt().coerceAtLeast(40)
+    val targetFatG = ((baseCalorieGoal * 0.25) / 9.0).roundToInt()
+    var fatGoalG = maxOf(targetFatG, minFatG).coerceIn(35, 160)
+
+    val proteinCal = proteinGoalG * 4
+    if (proteinCal + fatGoalG * 9 + 200 > baseCalorieGoal) {
+        val trimMinFatG = (refWeight * 0.55).roundToInt().coerceAtLeast(35)
+        val maxAllowedFatG = ((baseCalorieGoal - proteinCal - 200) / 9.0).roundToInt()
+        fatGoalG = maxAllowedFatG.coerceIn(trimMinFatG, fatGoalG)
+    }
+    val remainingCal = (baseCalorieGoal - proteinCal - (fatGoalG * 9)).coerceAtLeast(200)
     val carbsGoalG = (remainingCal / 4.0).roundToInt().coerceIn(50, 650)
+
+    // Reconcile displayed calorie target with final rounded macros so totals stay consistent
+    val macroTotalKcal = proteinGoalG * 4 + fatGoalG * 9 + carbsGoalG * 4
+    val calorieGoal = (((macroTotalKcal + 25) / 50) * 50).coerceIn(minFloor, 5000)
+
+    val summary = buildString {
+        if (isRecomp) {
+            append("Recomp phase · Slight deficit (-150 kcal) · ~2.2 g/kg protein")
+        } else {
+            append("${trainingPhase.label} phase · ${trainingPhase.subtitle}")
+        }
+        if (wasDeficitCapped) {
+            append(" · Deficit capped at 25% TDEE")
+        }
+        if (wasClamped) {
+            append(" · Safe floor applied ($minFloor kcal)")
+        }
+    }
 
     return SmartNutritionSuggestion(
         bmr = bmr,

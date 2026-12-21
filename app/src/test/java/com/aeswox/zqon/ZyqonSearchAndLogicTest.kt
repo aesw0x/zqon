@@ -8,6 +8,7 @@ import com.aeswox.zqon.data.FoodCatalogItem
 import com.aeswox.zqon.data.GoalPace
 import com.aeswox.zqon.data.GymAccessMode
 import com.aeswox.zqon.data.HydrationState
+import com.aeswox.zqon.data.MartialArtStyle
 import com.aeswox.zqon.data.MealType
 import com.aeswox.zqon.data.OnboardingGoal
 import com.aeswox.zqon.data.OnboardingLogic
@@ -21,10 +22,12 @@ import com.aeswox.zqon.data.ZyqonFoodSearch
 import com.aeswox.zqon.data.ZyqonInitialData
 import com.aeswox.zqon.data.computeAgeFromBirthday
 import com.aeswox.zqon.data.estimateSmartNutritionGoals
+import com.aeswox.zqon.data.estimateWorkoutCalories
 import com.aeswox.zqon.data.formatBirthdayDisplay
 import com.aeswox.zqon.data.formatDurationCompact
 import com.aeswox.zqon.data.formatRestSeconds
 import com.aeswox.zqon.data.formatWeight
+import com.aeswox.zqon.data.referenceBodyWeightKg
 import com.aeswox.zqon.ui.components.AthleteGender
 import com.aeswox.zqon.ui.components.ZyqonMuscleCatalog
 import org.junit.Assert.assertEquals
@@ -453,8 +456,12 @@ class ZyqonSearchAndLogicTest {
     @Test
     fun onboardingGoalWeeksAndCalorieFloorClampingWorkSafely() {
         assertNull(OnboardingLogic.estimateGoalWeeks(70.0, 70.5, GoalPace.Steady))
-        assertEquals(10, OnboardingLogic.estimateGoalWeeks(75.0, 70.0, GoalPace.Steady))
-        assertEquals(20, OnboardingLogic.estimateGoalWeeks(75.0, 70.0, GoalPace.Gentle))
+        // 75 -> 70 kg cut at Steady (0.75% BW/wk = 0.5625 kg/wk) => ceil(5 / 0.5625) = 9 wks
+        assertEquals(9, OnboardingLogic.estimateGoalWeeks(75.0, 70.0, GoalPace.Steady))
+        // 75 -> 70 kg cut at Gentle (0.50% BW/wk = 0.375 kg/wk) => ceil(5 / 0.375) = 14 wks
+        assertEquals(14, OnboardingLogic.estimateGoalWeeks(75.0, 70.0, GoalPace.Gentle))
+        // 70 -> 75 kg lean bulk at Focused (+350 kcal/day => ~0.318 kg/wk) => ceil(5 / 0.318) = 16 wks
+        assertEquals(16, OnboardingLogic.estimateGoalWeeks(70.0, 75.0, GoalPace.Focused))
 
         val clampedFemale = estimateSmartNutritionGoals(
             gender = AthleteGender.Female,
@@ -468,7 +475,7 @@ class ZyqonSearchAndLogicTest {
             overrideCalorieDelta = -900,
         )
         assertTrue(clampedFemale.calorieGoal >= 1200)
-        assertTrue(clampedFemale.goalSummary.contains("Safe floor"))
+        assertTrue(clampedFemale.goalSummary.contains("Safe floor") || clampedFemale.goalSummary.contains("25% TDEE"))
 
         val clampedMale = estimateSmartNutritionGoals(
             gender = AthleteGender.Male,
@@ -482,7 +489,98 @@ class ZyqonSearchAndLogicTest {
             overrideCalorieDelta = -1000,
         )
         assertTrue(clampedMale.calorieGoal >= 1500)
-        assertTrue(clampedMale.goalSummary.contains("Safe floor"))
+        assertTrue(clampedMale.goalSummary.contains("Safe floor") || clampedMale.goalSummary.contains("25% TDEE"))
+    }
+
+    @Test
+    fun evidenceBasedNutritionRecompReferenceWeightMetAndPresetRankingWork() {
+        // Asymmetric cut vs lean-bulk calorie deltas (Focused bulk = +350, not +550)
+        assertEquals(
+            350,
+            OnboardingLogic.effectiveCalorieDelta(70.0, 76.0, TrainingPhase.Build, GoalPace.Focused),
+        )
+        val steadyCutDelta = OnboardingLogic.effectiveCalorieDelta(80.0, 72.0, TrainingPhase.Cut, GoalPace.Steady)
+        assertTrue(steadyCutDelta in -700..-550)
+
+        // Recomp: BuildMuscle + FatLoss at maintenance => slight -150 deficit + 2.2 g/kg protein
+        val recompGoals = setOf(OnboardingGoal.BuildMuscle, OnboardingGoal.FatLoss)
+        assertTrue(OnboardingLogic.isRecompSelection(70.0, 70.0, recompGoals))
+        assertEquals(
+            -150,
+            OnboardingLogic.effectiveCalorieDelta(70.0, 70.0, TrainingPhase.Maintain, GoalPace.Steady, recompGoals),
+        )
+        val recompPlan = estimateSmartNutritionGoals(
+            gender = AthleteGender.Male,
+            ageYears = 25,
+            heightCm = 175,
+            bodyWeightKg = 70.0,
+            targetWeightKg = 70.0,
+            weeklyWorkouts = 4,
+            trainingFocus = TrainingFocus.BuildStrength,
+            trainingPhase = TrainingPhase.Maintain,
+            overrideCalorieDelta = -150,
+            isRecomp = true,
+        )
+        assertTrue(recompPlan.goalSummary.contains("Recomp"))
+        assertEquals(154, recompPlan.proteinGoalG) // 70 * 2.2 = 154 g
+
+        // High-BMI Adjusted Body Weight prevents over-prescribing protein on excess fat mass
+        val refBw = referenceBodyWeightKg(bodyWeightKg = 120.0, heightCm = 170)
+        assertTrue(refBw in 80.0..95.0)
+        val highBmiCut = estimateSmartNutritionGoals(
+            gender = AthleteGender.Male,
+            ageYears = 30,
+            heightCm = 170,
+            bodyWeightKg = 120.0,
+            targetWeightKg = 90.0,
+            weeklyWorkouts = 3,
+            trainingFocus = TrainingFocus.ConditioningHiit,
+            trainingPhase = TrainingPhase.Cut,
+        )
+        assertTrue(highBmiCut.proteinGoalG <= 210)
+        // Macro-to-calorie sum consistency (within rounding tolerance of ±50 kcal)
+        val macroSum = highBmiCut.proteinGoalG * 4 + highBmiCut.fatGoalG * 9 + highBmiCut.carbsGoalG * 4
+        assertTrue(kotlin.math.abs(highBmiCut.calorieGoal - macroSum) <= 50)
+        // Hormone-safe dietary fat floor
+        assertTrue(highBmiCut.fatGoalG >= 40)
+
+        // Compendium MET workout calorie ordering (HIIT / Boxing > Strength > Core > Mobility)
+        val hiitKcal = estimateWorkoutCalories(com.aeswox.zqon.ui.workouts.WorkoutCategory.HIIT, 70.0, 1800, 10)
+        val boxingKcal = estimateWorkoutCalories(com.aeswox.zqon.ui.workouts.WorkoutCategory.HIIT, 70.0, 1800, 10, "Heavy Bag Boxing")
+        val strengthKcal = estimateWorkoutCalories(com.aeswox.zqon.ui.workouts.WorkoutCategory.Strength, 70.0, 1800, 10)
+        val coreKcal = estimateWorkoutCalories(com.aeswox.zqon.ui.workouts.WorkoutCategory.Core, 70.0, 1800, 10)
+        val mobilityKcal = estimateWorkoutCalories(com.aeswox.zqon.ui.workouts.WorkoutCategory.Mobility, 70.0, 1800, 10)
+        assertTrue(hiitKcal > strengthKcal && boxingKcal > strengthKcal)
+        assertTrue(strengthKcal > coreKcal && coreKcal > mobilityKcal)
+
+        // All-goals beginner at 3 days/wk should rank Full Body 3d #1, NOT Combat 5d
+        fun makePreset(id: String, activeDays: Int) = WeeklyPlanPreset(
+            id = id,
+            name = id,
+            description = id,
+            days = (1..7).map { idx ->
+                WeeklySplitDay(
+                    key = "d$idx",
+                    shortLabel = "D$idx",
+                    fullName = "Day $idx",
+                    focusLabel = if (idx <= activeDays) "Full Body" else "Rest",
+                    title = if (idx <= activeDays) "Train" else "Rest",
+                    durationMinutes = 30,
+                    ctaLabel = "Start",
+                    isRecoveryOrRest = idx > activeDays,
+                    exercises = emptyList(),
+                )
+            },
+        )
+        val allGoalsRanked = OnboardingLogic.rankWeeklyPresetsForOnboarding(
+            presets = listOf(makePreset("preset_combat_5d", 5), makePreset("preset_beginner_fb_3d", 3)),
+            experience = ExperienceLevel.Beginner,
+            gymAccess = GymAccessMode.FullGym,
+            ownedEquipment = emptySet(),
+            weeklyDays = 3,
+            goals = OnboardingGoal.entries.toSet(),
+        )
+        assertEquals("preset_beginner_fb_3d", allGoalsRanked.first().id)
     }
 
     @Test
@@ -539,5 +637,106 @@ class ZyqonSearchAndLogicTest {
         val cleaned = com.aeswox.zqon.updater.ZyqonUpdateManager.cleanReleaseChangelog(raw)
         assertTrue(cleaned.contains("Added feature"))
         assertFalse(cleaned.contains("Which APK should I download"))
+    }
+
+    @Test
+    fun martialArtsIntegrationBundlesByMuscleGroupAndReplacesCombatPresetDefaults() {
+        fun stubEx(id: String, name: String, primary: List<String>) = ExerciseDefinition(
+            id = id,
+            name = name,
+            category = "Martial Arts",
+            muscles = primary,
+            equipment = "Bodyweight",
+            pbWeightKg = 0.0,
+            pbReps = 0,
+            pbDate = "",
+            formCues = emptyList(),
+            primaryMuscles = primary,
+            secondaryMuscles = emptyList(),
+        )
+        val lib = listOf(
+            stubEx("shadow_boxing", "Shadow Boxing", listOf("Shoulders")),
+            stubEx("heavy_bag_boxing_rounds", "Heavy Bag Boxing Rounds", listOf("Shoulders")),
+            stubEx("brazilian_jiu_jitsu", "Brazilian Jiu-Jitsu (BJJ)", listOf("Lats", "Forearms")),
+            stubEx("kalaripayattu", "Kalaripayattu", listOf("Quadriceps", "Glutes")),
+            stubEx("tai_chi", "Tai Chi", listOf("Quadriceps")),
+            stubEx("muay_thai_knees_elbows", "Muay Thai Knees & Elbows", listOf("Abdominals")),
+            stubEx("muay_thai_pads_clinch", "Muay Thai Pad Work & Clinch", listOf("Abdominals", "Quadriceps")),
+            stubEx("wrestling_freestyle_greco", "Wrestling", listOf("Glutes", "Traps")),
+            stubEx("bench", "Bench Press", listOf("Chest")),
+            stubEx("row", "Barbell Row", listOf("Lats")),
+            stubEx("squat", "Barbell Squat", listOf("Quadriceps")),
+            stubEx("stretch", "Worlds Greatest Stretch", listOf("Quadriceps")),
+        )
+        val plannedBench = com.aeswox.zqon.data.PlannedExercise("p1", "bench", "Bench Press", com.aeswox.zqon.data.ExerciseTrackingMode.SetsReps, 3, 10, restSeconds = 60)
+        val plannedRow = com.aeswox.zqon.data.PlannedExercise("p2", "row", "Barbell Row", com.aeswox.zqon.data.ExerciseTrackingMode.SetsReps, 3, 10, restSeconds = 60)
+        val plannedSquat = com.aeswox.zqon.data.PlannedExercise("p3", "squat", "Barbell Squat", com.aeswox.zqon.data.ExerciseTrackingMode.SetsReps, 3, 10, restSeconds = 60)
+        val plannedStretch = com.aeswox.zqon.data.PlannedExercise("p4", "stretch", "Worlds Greatest Stretch", com.aeswox.zqon.data.ExerciseTrackingMode.TimeBased, 2, 10, rounds = 2, workSeconds = 45, restSeconds = 15)
+        fun mkDay(key: String, title: String, isRec: Boolean, ex: List<com.aeswox.zqon.data.PlannedExercise>) =
+            WeeklySplitDay(key, key, key, "Focus", title, 30, "Start", isRec, ex)
+
+        val ppl = WeeklyPlanPreset(
+            id = "preset_ppl_5d",
+            name = "PPL",
+            description = "PPL",
+            days = listOf(
+                mkDay("mon", "Push Day", false, listOf(plannedBench)),
+                mkDay("tue", "Pull Day", false, listOf(plannedRow)),
+                mkDay("wed", "Legs Day", false, listOf(plannedSquat)),
+                mkDay("thu", "Active Recovery", true, listOf(plannedStretch)),
+            ),
+        )
+        val arts = setOf(MartialArtStyle.Boxing, MartialArtStyle.BJJ, MartialArtStyle.Kalaripayattu, MartialArtStyle.TaiChi)
+        val integratedGym = OnboardingLogic.integrateMartialArtsIntoPreset(
+            preset = ppl,
+            selectedArts = arts,
+            gymAccess = GymAccessMode.FullGym,
+            ownedEquipment = emptySet(),
+            goals = setOf(OnboardingGoal.MartialArts, OnboardingGoal.FatLoss),
+            exerciseLibrary = lib,
+        )
+        assertTrue(integratedGym.days.first { it.key == "mon" }.exercises.any { it.exerciseId == "heavy_bag_boxing_rounds" })
+        assertTrue(integratedGym.days.first { it.key == "tue" }.exercises.any { it.exerciseId == "brazilian_jiu_jitsu" })
+        assertTrue(integratedGym.days.first { it.key == "wed" }.exercises.any { it.exerciseId == "kalaripayattu" })
+        assertTrue(integratedGym.days.first { it.key == "thu" }.exercises.any { it.exerciseId == "tai_chi" })
+
+        val integratedBw = OnboardingLogic.integrateMartialArtsIntoPreset(
+            preset = ppl,
+            selectedArts = setOf(MartialArtStyle.Boxing),
+            gymAccess = GymAccessMode.BodyweightOnly,
+            ownedEquipment = emptySet(),
+            goals = setOf(OnboardingGoal.MartialArts),
+            exerciseLibrary = lib,
+        )
+        assertTrue(integratedBw.days.first { it.key == "mon" }.exercises.any { it.exerciseId == "shadow_boxing" })
+
+        val combat = WeeklyPlanPreset(
+            id = "preset_combat_5d",
+            name = "Combat & Conditioning",
+            description = "Boxing, martial arts & strength",
+            days = listOf(
+                mkDay("mon", "Boxing Rounds", false, listOf(com.aeswox.zqon.data.PlannedExercise("old1", "shadow_boxing", "Shadow Boxing", com.aeswox.zqon.data.ExerciseTrackingMode.TimeBased, 3, 10, rounds = 3, workSeconds = 180, restSeconds = 60))),
+                mkDay("tue", "Full-Body Strength", false, listOf(plannedSquat)),
+                mkDay("wed", "Active Recovery", true, listOf(com.aeswox.zqon.data.PlannedExercise("old2", "tai_chi", "Tai Chi", com.aeswox.zqon.data.ExerciseTrackingMode.TimeBased, 1, 1, rounds = 1, workSeconds = 900, restSeconds = 0), plannedStretch)),
+                mkDay("thu", "Kalaripayattu & Core", false, listOf(com.aeswox.zqon.data.PlannedExercise("old3", "kalaripayattu", "Kalaripayattu", com.aeswox.zqon.data.ExerciseTrackingMode.TimeBased, 3, 10, rounds = 3, workSeconds = 300, restSeconds = 60))),
+                mkDay("fri", "Martial Arts & HIIT", false, listOf(com.aeswox.zqon.data.PlannedExercise("old4", "kalaripayattu", "Kalaripayattu", com.aeswox.zqon.data.ExerciseTrackingMode.TimeBased, 3, 10, rounds = 3, workSeconds = 300, restSeconds = 60))),
+            ),
+        )
+        val rebuiltCombat = OnboardingLogic.integrateMartialArtsIntoPreset(
+            preset = combat,
+            selectedArts = setOf(MartialArtStyle.MuayThai, MartialArtStyle.Wrestling),
+            gymAccess = GymAccessMode.HomeGear,
+            ownedEquipment = emptySet(),
+            goals = setOf(OnboardingGoal.MartialArts),
+            exerciseLibrary = lib,
+        )
+        val allCombatIds = rebuiltCombat.days.flatMap { d -> d.exercises.map { it.exerciseId } }.toSet()
+        assertTrue("muay_thai_knees_elbows" in allCombatIds)
+        assertTrue("wrestling_freestyle_greco" in allCombatIds)
+        assertFalse("kalaripayattu" in allCombatIds)
+        assertFalse("shadow_boxing" in allCombatIds)
+        assertFalse("tai_chi" in allCombatIds)
+        assertTrue(rebuiltCombat.description.contains("Muay Thai"))
+        assertTrue(rebuiltCombat.description.contains("Wrestling"))
     }
 }

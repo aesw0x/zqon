@@ -290,14 +290,14 @@ fun ActiveWorkoutScreen(
         else ex.sets.coerceAtLeast(1)
     }.coerceAtLeast(1)
 
-    fun estimateCalories(setsDone: Int, secondsElapsed: Int): Int {
-        if (setsDone <= 0 && secondsElapsed < 10) return 0
-        val mets = 5.0
-        val activeHours = secondsElapsed / 3600.0
-        val durationBurn = mets * bodyWeightKg * activeHours
-        val workBurn = setsDone * 4.0
-        return (durationBurn + workBurn).roundToInt().coerceAtLeast(1)
-    }
+    fun estimateCalories(setsDone: Int, secondsElapsed: Int): Int =
+        com.aeswox.zqon.data.estimateWorkoutCalories(
+            category = workoutCategory ?: com.aeswox.zqon.ui.workouts.WorkoutCategory.Strength,
+            bodyWeightKg = bodyWeightKg,
+            elapsedSeconds = secondsElapsed,
+            setsDone = setsDone,
+            routineTitle = routineTitle,
+        )
 
     fun buildPerformances(): List<LoggedExercisePerformance> {
         return sessionExercises.mapNotNull { ex ->

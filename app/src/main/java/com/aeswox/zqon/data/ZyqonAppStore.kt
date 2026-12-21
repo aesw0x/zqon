@@ -179,11 +179,17 @@ class ZyqonAppStore(
             goals = result.goals,
         )
         val derivedFocus = OnboardingLogic.derivePrimaryFocus(result.goals)
+        val isRecomp = OnboardingLogic.isRecompSelection(
+            bodyWeightKg = result.bodyWeightKg,
+            targetWeightKg = result.targetWeightKg,
+            goals = result.goals,
+        )
         val effectiveDelta = OnboardingLogic.effectiveCalorieDelta(
             bodyWeightKg = result.bodyWeightKg,
             targetWeightKg = result.targetWeightKg,
             phase = derivedPhase,
             pace = result.goalPace,
+            goals = result.goals,
         )
 
         updateAndPersist { current ->
@@ -205,8 +211,18 @@ class ZyqonAppStore(
             val selectedPreset = result.selectedPresetId?.let { id ->
                 current.weeklyPresets.firstOrNull { it.id == id }
             }
-            val updatedSplit = selectedPreset?.let { cloneSplitDays(it.days, "split") } ?: current.weeklySplit
-            val updatedActivePresetId = selectedPreset?.id ?: current.activeWeeklyPresetId
+            val integratedPreset = selectedPreset?.let { preset ->
+                OnboardingLogic.integrateMartialArtsIntoPreset(
+                    preset = preset,
+                    selectedArts = result.selectedMartialArts,
+                    gymAccess = result.gymAccessMode,
+                    ownedEquipment = result.ownedEquipment,
+                    goals = result.goals,
+                    exerciseLibrary = current.exerciseLibrary,
+                )
+            }
+            val updatedSplit = integratedPreset?.let { cloneSplitDays(it.days, "split") } ?: current.weeklySplit
+            val updatedActivePresetId = integratedPreset?.id ?: current.activeWeeklyPresetId
 
             val updatedFood = if (result.applySmartNutrition) {
                 val smart = estimateSmartNutritionGoals(
@@ -219,6 +235,7 @@ class ZyqonAppStore(
                     trainingFocus = derivedFocus,
                     trainingPhase = derivedPhase,
                     overrideCalorieDelta = effectiveDelta,
+                    isRecomp = isRecomp,
                 )
                 current.food.copy(
                     calorieGoal = smart.calorieGoal.coerceIn(1000, 6000),
@@ -232,7 +249,11 @@ class ZyqonAppStore(
 
             val updatedHydration = if (result.applySmartNutrition) {
                 current.hydration.copy(
-                    goalMl = OnboardingLogic.recommendedHydrationMl(newWeight).coerceIn(750, 6000),
+                    goalMl = OnboardingLogic.recommendedHydrationMl(
+                        bodyWeightKg = newWeight,
+                        heightCm = newHeight,
+                        weeklyDays = newWeeklyDays,
+                    ).coerceIn(750, 6000),
                 )
             } else {
                 current.hydration
@@ -269,6 +290,7 @@ class ZyqonAppStore(
                     onboardingGoals = result.goals,
                     gymAccessMode = result.gymAccessMode,
                     ownedEquipment = result.ownedEquipment,
+                    selectedMartialArts = result.selectedMartialArts,
                     goalPace = result.goalPace,
                 ),
             )
@@ -308,6 +330,7 @@ class ZyqonAppStore(
                     hasCompletedOnboarding = true,
                     athleteGender = partial.athleteGender,
                     useMetricUnits = partial.useMetricUnits,
+                    selectedMartialArts = partial.selectedMartialArts,
                 ),
             )
         }
@@ -368,6 +391,10 @@ class ZyqonAppStore(
         updateAndPersist { current ->
             current.copy(experienceLevel = level)
         }
+    }
+
+    fun setSelectedMartialArts(styles: Set<MartialArtStyle>) {
+        updatePreferences { it.copy(selectedMartialArts = styles) }
     }
 
     fun updateNutritionGoals(
@@ -1621,7 +1648,7 @@ class ZyqonAppStore(
             } ?: AthleteGender.Male,
             bodyVisualStyle = BodyVisualStyle.entries.firstOrNull {
                 it.name == preferences.getString("pref_body_visual_style", null)
-            } ?: BodyVisualStyle.Model,
+            } ?: BodyVisualStyle.MuscleMap,
         )
         val raw = preferences.getString(KEY_APP_STATE_JSON, null)
             ?: return ZyqonInitialData.createDefaultState(initialCatalog, initialFoodCatalog, fallbackPrefs)
@@ -1724,6 +1751,7 @@ class ZyqonAppStore(
                 put("onboardingGoals", JSONArray(state.preferences.onboardingGoals.map { it.name }))
                 put("gymAccessMode", state.preferences.gymAccessMode.name)
                 put("ownedEquipment", JSONArray(state.preferences.ownedEquipment.toList().sorted()))
+                put("selectedMartialArts", JSONArray(state.preferences.selectedMartialArts.map { it.name }.sorted()))
                 put("goalPace", state.preferences.goalPace.name)
             })
             put("bookmarkedExercises", JSONArray(state.exerciseLibrary.filter { it.bookmarked }.map { it.id }))
@@ -2089,6 +2117,9 @@ class ZyqonAppStore(
                     it.name == pObj.optString("gymAccessMode")
                 } ?: fallbackPrefs.gymAccessMode,
                 ownedEquipment = decodeStringList(pObj.optJSONArray("ownedEquipment")).toSet(),
+                selectedMartialArts = decodeStringList(pObj.optJSONArray("selectedMartialArts")).mapNotNull { raw ->
+                    MartialArtStyle.entries.firstOrNull { it.name == raw }
+                }.toSet(),
                 goalPace = GoalPace.entries.firstOrNull {
                     it.name == pObj.optString("goalPace")
                 } ?: fallbackPrefs.goalPace,
