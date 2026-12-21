@@ -1,10 +1,13 @@
 package com.aeswox.zqon.ui.onboarding
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.SeekableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.rememberTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -123,7 +126,10 @@ import com.aeswox.zqon.ui.components.ZyqonSegmentedToggle
 import com.aeswox.zqon.ui.components.ZyqonStepperRow
 import com.aeswox.zqon.ui.components.ZyqonSwitchRowCard
 import com.aeswox.zqon.ui.motion.ZyqonMotion
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -275,6 +281,7 @@ fun OnboardingScreen(
                 ownedEquipment = ownedEquipment,
                 goals = selectedGoals,
                 exerciseLibrary = appState.exerciseLibrary,
+                experience = selectedExperience,
             )
         }
     }
@@ -331,7 +338,56 @@ fun OnboardingScreen(
         }
     }
 
-    BackHandler(enabled = stepIndex > 0 || isReplay) {
+    val stepTransitionState = remember { SeekableTransitionState(stepIndex) }
+    var isPredictiveStepBack by remember { mutableStateOf(false) }
+
+    LaunchedEffect(stepIndex, reducedMotion) {
+        if (stepTransitionState.currentState != stepIndex ||
+            stepTransitionState.targetState != stepIndex
+        ) {
+            if (reducedMotion) {
+                stepTransitionState.snapTo(stepIndex)
+            } else {
+                stepTransitionState.animateTo(stepIndex)
+            }
+        }
+    }
+
+    LaunchedEffect(stepTransitionState.currentState, stepTransitionState.targetState, stepIndex) {
+        if (stepTransitionState.currentState == stepIndex &&
+            stepTransitionState.targetState == stepIndex
+        ) {
+            isPredictiveStepBack = false
+        }
+    }
+
+    PredictiveBackHandler(enabled = stepIndex > 0) { events ->
+        val targetStep = stepIndex - 1
+        var committed = false
+        var didSeek = false
+        try {
+            events.collect { event ->
+                if (!reducedMotion) {
+                    isPredictiveStepBack = true
+                    lastDirection = -1
+                    didSeek = true
+                    stepTransitionState.seekTo(event.progress.coerceIn(0f, 1f), targetStep)
+                }
+            }
+            committed = true
+            goBack()
+        } catch (cancelled: CancellationException) {
+            if (!committed && didSeek) {
+                withContext(NonCancellable) {
+                    stepTransitionState.animateTo(stepIndex)
+                    isPredictiveStepBack = false
+                }
+            }
+            throw cancelled
+        }
+    }
+
+    BackHandler(enabled = stepIndex == 0 && isReplay) {
         goBack()
     }
 
@@ -371,18 +427,22 @@ fun OnboardingScreen(
                     .padding(horizontal = FrostedSpacing.pageGutter, vertical = FrostedSpacing.xs),
             )
 
-            AnimatedContent(
-                targetState = stepIndex,
+            val stepTransition = rememberTransition(
+                transitionState = stepTransitionState,
+                label = "onboardingStepTransition",
+            )
+            stepTransition.AnimatedContent(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 transitionSpec = {
+                    val dir = if (targetState >= initialState) 1 else -1
                     ZyqonMotion.contentSwitchTransition(
-                        direction = lastDirection,
+                        direction = dir,
                         reducedMotion = reducedMotion,
+                        isPredictiveBack = isPredictiveStepBack,
                     )
                 },
-                label = "onboardingStepContent",
             ) { step ->
                 LazyColumn(
                     modifier = Modifier

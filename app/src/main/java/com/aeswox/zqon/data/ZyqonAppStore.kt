@@ -219,6 +219,7 @@ class ZyqonAppStore(
                     ownedEquipment = result.ownedEquipment,
                     goals = result.goals,
                     exerciseLibrary = current.exerciseLibrary,
+                    experience = result.experienceLevel,
                 )
             }
             val updatedSplit = integratedPreset?.let { cloneSplitDays(it.days, "split") } ?: current.weeklySplit
@@ -953,9 +954,22 @@ class ZyqonAppStore(
             val current = _state.value
             val preset = current.weeklyPresets.firstOrNull { it.id == presetId } ?: return false
             val todayIso = LocalDate.now().toString()
-            val clonedSplit = cloneSplitDays(preset.days, "split")
+            val resolvedPreset = if (!preset.isCustom && current.preferences.selectedMartialArts.isNotEmpty()) {
+                OnboardingLogic.integrateMartialArtsIntoPreset(
+                    preset = preset,
+                    selectedArts = current.preferences.selectedMartialArts,
+                    gymAccess = current.preferences.gymAccessMode,
+                    ownedEquipment = current.preferences.ownedEquipment,
+                    goals = current.preferences.onboardingGoals,
+                    exerciseLibrary = current.exerciseLibrary,
+                    experience = current.experienceLevel,
+                )
+            } else {
+                preset
+            }
+            val clonedSplit = cloneSplitDays(resolvedPreset.days, "split")
             val updatedPrefs = if (syncWeeklyGoal) {
-                current.preferences.copy(weeklyGoal = preset.activeDaysCount.coerceIn(1, 7))
+                current.preferences.copy(weeklyGoal = resolvedPreset.activeDaysCount.coerceIn(1, 7))
             } else {
                 current.preferences
             }

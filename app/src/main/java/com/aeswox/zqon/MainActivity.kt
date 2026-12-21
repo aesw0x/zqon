@@ -656,17 +656,28 @@ private fun ZyqonLoadedApp(
         val saveableStateHolder = rememberSaveableStateHolder()
         val subscreenTransitionState = remember { SeekableTransitionState(currentNavLayer) }
         val tabTransitionState = remember { SeekableTransitionState(currentTab) }
+        var isPredictiveBackSubscreen by remember { mutableStateOf(false) }
+        var isPredictiveBackTab by remember { mutableStateOf(false) }
 
         LaunchedEffect(subscreenTransitionState.currentState, subscreenTransitionState.targetState, backStack) {
             if (subscreenTransitionState.currentState == currentNavLayer &&
                 subscreenTransitionState.targetState == currentNavLayer
             ) {
+                isPredictiveBackSubscreen = false
                 val activeKeys = backStack.mapTo(HashSet()) { it.key }
                 val staleKeys = savedNavKeys.filter { it !in activeKeys }
                 staleKeys.forEach { staleKey ->
                     saveableStateHolder.removeState(staleKey)
                     savedNavKeys.remove(staleKey)
                 }
+            }
+        }
+
+        LaunchedEffect(tabTransitionState.currentState, tabTransitionState.targetState, currentTab) {
+            if (tabTransitionState.currentState == currentTab &&
+                tabTransitionState.targetState == currentTab
+            ) {
+                isPredictiveBackTab = false
             }
         }
 
@@ -696,6 +707,7 @@ private fun ZyqonLoadedApp(
 
         PredictiveBackHandler(
             enabled = hasCompletedOnboarding &&
+                !replayingOnboarding &&
                 activeSubscreen != null &&
                 activeSubscreen !is ZyqonDestination.ActiveWorkout,
         ) { events ->
@@ -705,6 +717,7 @@ private fun ZyqonLoadedApp(
             try {
                 events.collect { event ->
                     if (!reducedMotion) {
+                        isPredictiveBackSubscreen = true
                         didSeek = true
                         subscreenTransitionState.seekTo(event.progress.coerceIn(0f, 1f), targetLayer)
                     }
@@ -715,6 +728,7 @@ private fun ZyqonLoadedApp(
                 if (!committed && didSeek) {
                     withContext(NonCancellable) {
                         subscreenTransitionState.animateTo(currentNavLayer)
+                        isPredictiveBackSubscreen = false
                     }
                 }
                 throw cancelled
@@ -723,6 +737,7 @@ private fun ZyqonLoadedApp(
 
         PredictiveBackHandler(
             enabled = hasCompletedOnboarding &&
+                !replayingOnboarding &&
                 activeSubscreen == null &&
                 currentTab != ZyqonTab.Home,
         ) { events ->
@@ -731,6 +746,7 @@ private fun ZyqonLoadedApp(
             try {
                 events.collect { event ->
                     if (!reducedMotion) {
+                        isPredictiveBackTab = true
                         didSeek = true
                         tabTransitionState.seekTo(event.progress.coerceIn(0f, 1f), ZyqonTab.Home)
                     }
@@ -741,6 +757,7 @@ private fun ZyqonLoadedApp(
                 if (!committed && didSeek) {
                     withContext(NonCancellable) {
                         tabTransitionState.animateTo(currentTab)
+                        isPredictiveBackTab = false
                     }
                 }
                 throw cancelled
@@ -825,6 +842,7 @@ private fun ZyqonLoadedApp(
                                             exitingHome = !isPop && initialState.depth == 0,
                                             targetZIndex = targetZ,
                                             reducedMotion = reducedMotion,
+                                            isPredictiveBack = isPredictiveBackSubscreen,
                                         )
                                     },
                                 ) { layer ->
@@ -844,6 +862,7 @@ private fun ZyqonLoadedApp(
                                                 ZyqonMotion.horizontalTabTransition(
                                                     direction = direction,
                                                     reducedMotion = reducedMotion,
+                                                    isPredictiveBack = isPredictiveBackTab,
                                                 )
                                             },
                                         ) { tab ->

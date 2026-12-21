@@ -39,6 +39,7 @@ import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
 import com.aeswox.zqon.data.ExerciseDefinition
 import com.aeswox.zqon.data.ExerciseTrackingMode
 import com.aeswox.zqon.data.PlannedExercise
+import com.aeswox.zqon.data.TimedWorkoutPrescriptions
 import com.aeswox.zqon.data.formatDurationCompact
 import com.aeswox.zqon.data.formatRestSeconds
 import com.aeswox.zqon.data.formatWeight
@@ -54,7 +55,7 @@ import kotlin.math.roundToInt
 private const val MaxWorkSeconds = 7200
 private val StrengthRestOptions = listOf(0, 30, 45, 60, 90, 120, 180)
 private val IntervalRestOptions = listOf(0, 15, 20, 30, 45, 60, 90, 120)
-private val WorkDurationPresetsSec = listOf(45, 180, 300, 600, 900, 1800, 2700, 3600)
+private val WorkDurationPresetsSec = listOf(30, 45, 60, 120, 180, 300, 600, 900, 1200, 1800, 2700, 3600)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -92,24 +93,29 @@ fun ZyqonExerciseConfigSheetContent(
         )
     }
     var weightKg by remember(resetKey) { mutableDoubleStateOf(defaultWeight.coerceIn(0.0, 300.0)) }
-    val isCombatOrLongCardio = remember(exercise.id, exercise.category) {
-        exercise.category.startsWith("Combat", ignoreCase = true) ||
-            exercise.category.startsWith("Boxing", ignoreCase = true) ||
-            exercise.category.startsWith("Cardio", ignoreCase = true) ||
-            exercise.id == "tai_chi"
+    val fallbackTimed = remember(exercise.id, exercise.category, exercise.name) {
+        TimedWorkoutPrescriptions.catalogDefaultFor(
+            exerciseId = exercise.id,
+            category = exercise.category,
+            name = exercise.name,
+        )
     }
     var rounds by remember(resetKey) {
         mutableIntStateOf(
-            (initialPlanned?.rounds ?: if (isCombatOrLongCardio) 3 else exercise.defaultSetsOrRounds).coerceIn(1, 20),
+            (initialPlanned?.rounds ?: if (exercise.defaultTrackingMode == ExerciseTrackingMode.TimeBased) {
+                exercise.defaultSetsOrRounds
+            } else {
+                fallbackTimed.rounds
+            }).coerceIn(1, 20),
         )
     }
     var workSeconds by remember(resetKey) {
         mutableIntStateOf(
             (
-                initialPlanned?.workSeconds ?: when {
-                    isCombatOrLongCardio -> 180
-                    exercise.defaultTrackingMode == ExerciseTrackingMode.TimeBased -> exercise.defaultRepsOrSeconds
-                    else -> 45
+                initialPlanned?.workSeconds ?: if (exercise.defaultTrackingMode == ExerciseTrackingMode.TimeBased) {
+                    exercise.defaultRepsOrSeconds
+                } else {
+                    fallbackTimed.workSeconds
                 }
                 ).coerceIn(5, MaxWorkSeconds),
         )

@@ -120,10 +120,10 @@ object ZyqonInitialData {
                 category = WorkoutCategory.HIIT,
                 iconKey = "flame",
                 specs = listOf(
-                    PlannedSpec("burpees", rounds = 4, workSeconds = 40, restSeconds = 20, forceTimeBased = true),
-                    PlannedSpec("mountain_climbers", rounds = 4, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
-                    PlannedSpec("jumping_jacks", rounds = 4, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
-                    PlannedSpec("plank", rounds = 3, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
+                    PlannedSpec("burpees", rounds = 5, workSeconds = 40, restSeconds = 20, forceTimeBased = true),
+                    PlannedSpec("mountain_climbers", rounds = 5, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
+                    PlannedSpec("jumping_jacks", rounds = 5, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
+                    PlannedSpec("plank", rounds = 3, workSeconds = 45, restSeconds = 30, forceTimeBased = true),
                 ),
             ),
             buildRoutine(
@@ -186,8 +186,8 @@ object ZyqonInitialData {
                 iconKey = "sprint",
                 specs = listOf(
                     PlannedSpec("burpees", rounds = 5, workSeconds = 40, restSeconds = 20, forceTimeBased = true),
-                    PlannedSpec("jumping_jacks", rounds = 4, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
-                    PlannedSpec("mountain_climbers", rounds = 4, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
+                    PlannedSpec("jumping_jacks", rounds = 5, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
+                    PlannedSpec("mountain_climbers", rounds = 5, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
                 ),
             ),
         )
@@ -457,10 +457,10 @@ object ZyqonInitialData {
 
         val combatDays = listOf(
             day("cb", "mon", "Mon", "Monday", "Boxing Rounds", "Start Boxing", false, listOf(
-                PlannedSpec("shadow_boxing", rounds = 3, workSeconds = 180, restSeconds = 60, forceTimeBased = true),
-                PlannedSpec("heavy_bag_boxing_rounds", rounds = 4, workSeconds = 180, restSeconds = 60, forceTimeBased = true),
-                PlannedSpec("jump_rope", rounds = 3, workSeconds = 120, restSeconds = 30, forceTimeBased = true),
-                PlannedSpec("plank", rounds = 3, workSeconds = 60, restSeconds = 20, forceTimeBased = true),
+                PlannedSpec("shadow_boxing", rounds = 4, workSeconds = 180, restSeconds = 45, forceTimeBased = true),
+                PlannedSpec("heavy_bag_boxing_rounds", rounds = 6, workSeconds = 180, restSeconds = 60, forceTimeBased = true),
+                PlannedSpec("jump_rope", rounds = 4, workSeconds = 180, restSeconds = 45, forceTimeBased = true),
+                PlannedSpec("plank", rounds = 3, workSeconds = 45, restSeconds = 30, forceTimeBased = true),
             )),
             day("cb", "tue", "Tue", "Tuesday", "Full-Body Strength", "Start Strength", false, listOf(
                 PlannedSpec("goblet_squat", sets = 4, reps = 12, weightKg = 20.0, restSeconds = 60),
@@ -469,18 +469,18 @@ object ZyqonInitialData {
                 PlannedSpec("romanian_deadlift", sets = 3, reps = 10, weightKg = 30.0, restSeconds = 90),
             )),
             day("cb", "wed", "Wed", "Wednesday", "Active Recovery", "Start Recovery", true, listOf(
-                PlannedSpec("tai_chi", rounds = 1, workSeconds = 900, restSeconds = 0, forceTimeBased = true),
-                PlannedSpec("worlds_greatest_stretch", rounds = 2, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
+                PlannedSpec("tai_chi", rounds = 1, workSeconds = 1200, restSeconds = 0, forceTimeBased = true),
+                PlannedSpec("worlds_greatest_stretch", rounds = 3, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
             )),
             day("cb", "thu", "Thu", "Thursday", "Kalaripayattu & Core", "Start Kalaripayattu", false, listOf(
-                PlannedSpec("kalaripayattu", rounds = 3, workSeconds = 300, restSeconds = 60, forceTimeBased = true),
-                PlannedSpec("plank", rounds = 3, workSeconds = 60, restSeconds = 20, forceTimeBased = true),
-                PlannedSpec("mountain_climbers", rounds = 3, workSeconds = 45, restSeconds = 20, forceTimeBased = true),
+                PlannedSpec("kalaripayattu", rounds = 3, workSeconds = 600, restSeconds = 60, forceTimeBased = true),
+                PlannedSpec("plank", rounds = 3, workSeconds = 45, restSeconds = 30, forceTimeBased = true),
+                PlannedSpec("mountain_climbers", rounds = 5, workSeconds = 45, restSeconds = 15, forceTimeBased = true),
             )),
             day("cb", "fri", "Fri", "Friday", "Martial Arts & HIIT", "Start Martial Arts", false, listOf(
-                PlannedSpec("muay_thai_pads_clinch", rounds = 3, workSeconds = 180, restSeconds = 60, forceTimeBased = true),
-                PlannedSpec("brazilian_jiu_jitsu", rounds = 2, workSeconds = 300, restSeconds = 60, forceTimeBased = true),
-                PlannedSpec("burpees", rounds = 3, workSeconds = 40, restSeconds = 20, forceTimeBased = true),
+                PlannedSpec("muay_thai_pads_clinch", rounds = 5, workSeconds = 180, restSeconds = 60, forceTimeBased = true),
+                PlannedSpec("brazilian_jiu_jitsu", rounds = 3, workSeconds = 300, restSeconds = 60, forceTimeBased = true),
+                PlannedSpec("burpees", rounds = 5, workSeconds = 40, restSeconds = 20, forceTimeBased = true),
             )),
             day("cb", "sat", "Sat", "Saturday", "Mobility & Stretch", "Start Mobility", true, listOf(
                 PlannedSpec("cat_stretch", rounds = 3, workSeconds = 45, restSeconds = 15, forceTimeBased = true),

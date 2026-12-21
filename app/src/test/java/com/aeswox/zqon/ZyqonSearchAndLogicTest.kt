@@ -13,6 +13,8 @@ import com.aeswox.zqon.data.MealType
 import com.aeswox.zqon.data.OnboardingGoal
 import com.aeswox.zqon.data.OnboardingLogic
 import com.aeswox.zqon.data.StepsState
+import com.aeswox.zqon.data.TimedPrescription
+import com.aeswox.zqon.data.TimedWorkoutPrescriptions
 import com.aeswox.zqon.data.TrainingFocus
 import com.aeswox.zqon.data.TrainingPhase
 import com.aeswox.zqon.data.WaterLogEntry
@@ -21,6 +23,7 @@ import com.aeswox.zqon.data.WeeklySplitDay
 import com.aeswox.zqon.data.ZyqonFoodSearch
 import com.aeswox.zqon.data.ZyqonInitialData
 import com.aeswox.zqon.data.computeAgeFromBirthday
+import com.aeswox.zqon.data.estimateRoutineDurationMinutes
 import com.aeswox.zqon.data.estimateSmartNutritionGoals
 import com.aeswox.zqon.data.estimateWorkoutCalories
 import com.aeswox.zqon.data.formatBirthdayDisplay
@@ -738,5 +741,158 @@ class ZyqonSearchAndLogicTest {
         assertFalse("tai_chi" in allCombatIds)
         assertTrue(rebuiltCombat.description.contains("Muay Thai"))
         assertTrue(rebuiltCombat.description.contains("Wrestling"))
+    }
+
+    @Test
+    fun timedPrescriptions_allMartialArtsMeetMinimumAndScaleWithExperience() {
+        for (style in MartialArtStyle.entries) {
+            for (isShared in listOf(false, true)) {
+                val beg = TimedWorkoutPrescriptions.martialArtPrescriptionFor(style, ExperienceLevel.Beginner, isShared)
+                val inter = TimedWorkoutPrescriptions.martialArtPrescriptionFor(style, ExperienceLevel.Intermediate, isShared)
+                val adv = TimedWorkoutPrescriptions.martialArtPrescriptionFor(style, ExperienceLevel.Advanced, isShared)
+
+                assertTrue("$style beg shared=$isShared work=${beg.totalWorkSeconds}s", beg.totalWorkSeconds >= 720)
+                assertTrue("$style int shared=$isShared work=${inter.totalWorkSeconds}s", inter.totalWorkSeconds >= 720)
+                assertTrue("$style adv shared=$isShared work=${adv.totalWorkSeconds}s", adv.totalWorkSeconds >= 720)
+
+                assertTrue(
+                    "$style shared=$isShared should scale Beg <= Int <= Adv (${beg.totalWorkSeconds}, ${inter.totalWorkSeconds}, ${adv.totalWorkSeconds})",
+                    beg.totalWorkSeconds <= inter.totalWorkSeconds && inter.totalWorkSeconds <= adv.totalWorkSeconds,
+                )
+            }
+        }
+    }
+
+    @Test
+    fun timedPrescriptions_catalogDefaultsMatchResearchStandards() {
+        assertEquals(
+            TimedPrescription(rounds = 1, workSeconds = 1500, restSeconds = 0),
+            TimedWorkoutPrescriptions.catalogDefaultFor("running_treadmill", "Cardio · Quadriceps", "Running, Treadmill"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 1, workSeconds = 1500, restSeconds = 0),
+            TimedWorkoutPrescriptions.catalogDefaultFor("swimming_freestyle", "Cardio · Lats", "Swimming, Freestyle"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 1, workSeconds = 1200, restSeconds = 0),
+            TimedWorkoutPrescriptions.catalogDefaultFor("tai_chi", "Stretching · Martial Arts", "Tai Chi"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 6, workSeconds = 180, restSeconds = 60),
+            TimedWorkoutPrescriptions.catalogDefaultFor("heavy_bag_boxing_rounds", "Boxing · Cardio", "Heavy Bag Boxing Rounds"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 5, workSeconds = 300, restSeconds = 60),
+            TimedWorkoutPrescriptions.catalogDefaultFor("brazilian_jiu_jitsu", "Combat · Grappling", "Brazilian Jiu-Jitsu (BJJ)"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 3, workSeconds = 600, restSeconds = 60),
+            TimedWorkoutPrescriptions.catalogDefaultFor("kalaripayattu", "Combat · Martial Arts", "Kalaripayattu"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 5, workSeconds = 40, restSeconds = 20),
+            TimedWorkoutPrescriptions.catalogDefaultFor("burpees", "Cardio · Quadriceps", "Burpees"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 3, workSeconds = 45, restSeconds = 30),
+            TimedWorkoutPrescriptions.catalogDefaultFor("plank", "Strength · Abdominals", "Plank"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 3, workSeconds = 45, restSeconds = 15),
+            TimedWorkoutPrescriptions.catalogDefaultFor("cat_stretch", "Stretching · Lower Back", "Cat Stretch"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 2, workSeconds = 60, restSeconds = 15),
+            TimedWorkoutPrescriptions.catalogDefaultFor("piriformis_smr", "Stretching · Glutes", "Piriformis-SMR"),
+        )
+        assertEquals(
+            TimedPrescription(rounds = 3, workSeconds = 20, restSeconds = 20),
+            TimedWorkoutPrescriptions.catalogDefaultFor("isometric_neck_exercise_sides", "Strength · Neck", "Isometric Neck Exercise - Sides"),
+        )
+    }
+
+    @Test
+    fun integrateMartialArts_boxingAndKalaripayattuSharedDayAndSolo() {
+        fun stubEx(id: String, name: String, primary: List<String>, category: String) = ExerciseDefinition(
+            id = id,
+            name = name,
+            category = category,
+            muscles = primary,
+            equipment = "Bodyweight",
+            pbWeightKg = 0.0,
+            pbReps = 0,
+            pbDate = "—",
+            formCues = emptyList(),
+            primaryMuscles = primary,
+        )
+        val lib = listOf(
+            stubEx("heavy_bag_boxing_rounds", "Heavy Bag Boxing Rounds", listOf("Shoulders"), "Boxing · Cardio"),
+            stubEx("shadow_boxing", "Shadow Boxing", listOf("Shoulders"), "Cardio · Shoulders"),
+            stubEx("kalaripayattu", "Kalaripayattu", listOf("Quadriceps"), "Combat · Martial Arts"),
+            stubEx("brazilian_jiu_jitsu", "Brazilian Jiu-Jitsu (BJJ)", listOf("Lats"), "Combat · Grappling"),
+            stubEx("muay_thai_pads_clinch", "Muay Thai Pad Work & Clinch", listOf("Quadriceps"), "Combat · Conditioning"),
+            stubEx("muay_thai_knees_elbows", "Muay Thai Knees & Elbows", listOf("Abdominals"), "Combat · Conditioning"),
+        )
+        fun mkDay(key: String, title: String) = WeeklySplitDay(key, key, key, "Focus", title, 30, "Start", false, emptyList())
+        val combat = WeeklyPlanPreset(
+            id = "preset_combat_5d",
+            name = "Combat & Conditioning",
+            description = "Boxing, martial arts & strength",
+            days = listOf(
+                mkDay("mon", "Boxing Rounds"),
+                mkDay("tue", "Full-Body Strength"),
+                mkDay("wed", "Active Recovery"),
+                mkDay("thu", "Kalaripayattu & Core"),
+                mkDay("fri", "Martial Arts & HIIT"),
+            ),
+        )
+
+        // 4 arts -> slot 0 gets 2 arts (shared day: Boxing + Kalaripayattu in mon/thu/fri distribution)
+        val shared = OnboardingLogic.integrateMartialArtsIntoPreset(
+            preset = combat,
+            selectedArts = setOf(MartialArtStyle.Boxing, MartialArtStyle.Kalaripayattu, MartialArtStyle.BJJ, MartialArtStyle.MuayThai),
+            gymAccess = GymAccessMode.FullGym,
+            ownedEquipment = emptySet(),
+            goals = setOf(OnboardingGoal.MartialArts),
+            exerciseLibrary = lib,
+            experience = ExperienceLevel.Intermediate,
+        )
+        val boxingEx = shared.days.flatMap { it.exercises }.first { it.exerciseId == "heavy_bag_boxing_rounds" }
+        val kalariEx = shared.days.flatMap { it.exercises }.first { it.exerciseId == "kalaripayattu" }
+        // Boxing shares a slot with another art -> 5 x 3m (15m work)
+        assertEquals(5, boxingEx.rounds)
+        assertEquals(180, boxingEx.workSeconds)
+        assertTrue(kalariEx.rounds * kalariEx.workSeconds >= 900)
+
+        // Solo Kalaripayattu -> 3 x 10m (30m work)
+        val solo = OnboardingLogic.integrateMartialArtsIntoPreset(
+            preset = combat,
+            selectedArts = setOf(MartialArtStyle.Kalaripayattu),
+            gymAccess = GymAccessMode.BodyweightOnly,
+            ownedEquipment = emptySet(),
+            goals = setOf(OnboardingGoal.MartialArts),
+            exerciseLibrary = lib,
+            experience = ExperienceLevel.Intermediate,
+        )
+        val soloKalari = solo.days.first { it.key == "mon" }.exercises.first { it.exerciseId == "kalaripayattu" }
+        assertEquals(3, soloKalari.rounds)
+        assertEquals(600, soloKalari.workSeconds)
+    }
+
+    @Test
+    fun estimateRoutineDurationMinutes_omitsRestAfterFinalRound() {
+        val boxing = com.aeswox.zqon.data.PlannedExercise(
+            id = "b1",
+            exerciseId = "heavy_bag_boxing_rounds",
+            name = "Heavy Bag Boxing Rounds",
+            trackingMode = com.aeswox.zqon.data.ExerciseTrackingMode.TimeBased,
+            sets = 6,
+            reps = 10,
+            rounds = 6,
+            workSeconds = 180,
+            restSeconds = 60,
+        )
+        // 6 * 180s work (1080s) + 5 * 60s rest (300s) = 1380s = 23 min (NOT 24 min)
+        assertEquals(23, estimateRoutineDurationMinutes(listOf(boxing)))
     }
 }

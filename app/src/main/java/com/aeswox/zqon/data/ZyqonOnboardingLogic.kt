@@ -282,6 +282,7 @@ object OnboardingLogic {
         ownedEquipment: Set<String>,
         goals: Set<OnboardingGoal>,
         exerciseLibrary: List<ExerciseDefinition>,
+        experience: ExperienceLevel = ExperienceLevel.Intermediate,
     ): WeeklyPlanPreset {
         if (selectedArts.isEmpty()) return preset
         val hasBagAccess = gymAccess == GymAccessMode.FullGym ||
@@ -292,9 +293,7 @@ object OnboardingLogic {
 
         fun plannedFor(
             style: MartialArtStyle,
-            rounds: Int,
-            workSeconds: Int,
-            restSeconds: Int,
+            prescription: TimedPrescription,
             uidSuffix: String,
         ): PlannedExercise {
             val preferredId = if (hasBagAccess && style.bagExerciseId != null && style.bagExerciseId in libById) {
@@ -314,24 +313,13 @@ object OnboardingLogic {
                 exerciseId = resolvedId,
                 name = resolvedDef?.name ?: style.label,
                 trackingMode = ExerciseTrackingMode.TimeBased,
-                sets = rounds,
+                sets = prescription.rounds,
                 reps = 10,
-                rounds = rounds,
-                workSeconds = workSeconds,
-                restSeconds = restSeconds,
+                rounds = prescription.rounds,
+                workSeconds = prescription.workSeconds,
+                restSeconds = prescription.restSeconds,
                 iconKey = resolvedDef?.iconKey ?: "sports_mma",
             )
-        }
-
-        fun roundEstimateMinutes(exercises: List<PlannedExercise>): Int {
-            val secs = exercises.sumOf { ex ->
-                if (ex.trackingMode == ExerciseTrackingMode.TimeBased) {
-                    (ex.rounds.coerceAtLeast(1) * (ex.workSeconds + ex.restSeconds))
-                } else {
-                    ex.sets.coerceAtLeast(1) * (45 + ex.restSeconds)
-                }
-            }
-            return (secs / 60).coerceAtLeast(10)
         }
 
         if (preset.id == "preset_combat_5d") {
@@ -359,36 +347,55 @@ object OnboardingLogic {
                             val exList = buildList {
                                 if (fallbackArt != null && fallbackArt.secondaryExerciseId != null && fallbackArt.secondaryExerciseId in libById) {
                                     val secDef = libById[fallbackArt.secondaryExerciseId]
+                                    val rx = TimedWorkoutPrescriptions.martialArtPrescriptionFor(
+                                        style = fallbackArt,
+                                        experience = experience,
+                                        isSharedOrFinisher = true,
+                                        wantsFatLoss = wantsFatLoss,
+                                    )
                                     add(
                                         PlannedExercise(
                                             id = "ma_${fallbackArt.name.lowercase()}_${day.key}_sec",
                                             exerciseId = fallbackArt.secondaryExerciseId,
                                             name = secDef?.name ?: "${fallbackArt.label} Drills",
                                             trackingMode = ExerciseTrackingMode.TimeBased,
-                                            sets = 3,
+                                            sets = rx.rounds,
                                             reps = 10,
-                                            rounds = 3,
-                                            workSeconds = 120,
-                                            restSeconds = 45,
+                                            rounds = rx.rounds,
+                                            workSeconds = rx.workSeconds,
+                                            restSeconds = rx.restSeconds,
                                             iconKey = secDef?.iconKey ?: "sports_mma",
                                         ),
                                     )
                                 } else if (fallbackArt != null) {
-                                    add(plannedFor(fallbackArt, rounds = 3, workSeconds = 150, restSeconds = 60, uidSuffix = day.key))
+                                    val rx = TimedWorkoutPrescriptions.martialArtPrescriptionFor(
+                                        style = fallbackArt,
+                                        experience = experience,
+                                        isSharedOrFinisher = true,
+                                        wantsFatLoss = wantsFatLoss,
+                                    )
+                                    add(plannedFor(fallbackArt, prescription = rx, uidSuffix = day.key))
                                 }
                                 if (wantsFatLoss && "burpees" in libById) {
                                     val bDef = libById["burpees"]
+                                    val bRx = TimedWorkoutPrescriptions.prescriptionForArchetype(
+                                        archetype = TimedActivityArchetype.BodyweightHiit,
+                                        experience = experience,
+                                        isSharedOrFinisher = true,
+                                        wantsFatLoss = true,
+                                        exerciseId = "burpees",
+                                    )
                                     add(
                                         PlannedExercise(
                                             id = "ma_cond_burpees_${day.key}",
                                             exerciseId = "burpees",
                                             name = bDef?.name ?: "Burpees",
                                             trackingMode = ExerciseTrackingMode.TimeBased,
-                                            sets = 3,
+                                            sets = bRx.rounds,
                                             reps = 10,
-                                            rounds = 3,
-                                            workSeconds = 40,
-                                            restSeconds = 20,
+                                            rounds = bRx.rounds,
+                                            workSeconds = bRx.workSeconds,
+                                            restSeconds = bRx.restSeconds,
                                             iconKey = bDef?.iconKey ?: "flame",
                                         ),
                                     )
@@ -399,18 +406,22 @@ object OnboardingLogic {
                                 focusLabel = if (wantsFatLoss) "High-Intensity Fat Burn" else "Footwork & Core",
                                 ctaLabel = "Start Session",
                                 exercises = exList,
-                                durationMinutes = roundEstimateMinutes(exList),
+                                durationMinutes = estimateRoutineDurationMinutes(exList),
                             )
                         } else {
-                            val perArtRounds = if (assigned.size >= 2) 2 else 3
+                            val isShared = assigned.size >= 2
                             val exList = buildList {
                                 assigned.forEachIndexed { i, style ->
+                                    val rx = TimedWorkoutPrescriptions.martialArtPrescriptionFor(
+                                        style = style,
+                                        experience = experience,
+                                        isSharedOrFinisher = isShared,
+                                        wantsFatLoss = wantsFatLoss,
+                                    )
                                     add(
                                         plannedFor(
                                             style = style,
-                                            rounds = perArtRounds,
-                                            workSeconds = 180,
-                                            restSeconds = 60,
+                                            prescription = rx,
                                             uidSuffix = "${day.key}_$i",
                                         ),
                                     )
@@ -423,17 +434,29 @@ object OnboardingLogic {
                                 }
                                 if (finisherId != null && assigned.size == 1) {
                                     val fDef = libById[finisherId]
+                                    val fArchetype = TimedWorkoutPrescriptions.classifyExercise(
+                                        exerciseId = finisherId,
+                                        category = fDef?.category.orEmpty(),
+                                        name = fDef?.name ?: finisherId,
+                                    )
+                                    val fRx = TimedWorkoutPrescriptions.prescriptionForArchetype(
+                                        archetype = fArchetype,
+                                        experience = experience,
+                                        isSharedOrFinisher = true,
+                                        wantsFatLoss = wantsFatLoss,
+                                        exerciseId = finisherId,
+                                    )
                                     add(
                                         PlannedExercise(
                                             id = "ma_finisher_${day.key}",
                                             exerciseId = finisherId,
                                             name = fDef?.name ?: finisherId,
                                             trackingMode = ExerciseTrackingMode.TimeBased,
-                                            sets = 3,
+                                            sets = fRx.rounds,
                                             reps = 10,
-                                            rounds = 3,
-                                            workSeconds = if (finisherId == "jump_rope") 120 else 45,
-                                            restSeconds = 20,
+                                            rounds = fRx.rounds,
+                                            workSeconds = fRx.workSeconds,
+                                            restSeconds = fRx.restSeconds,
                                             iconKey = fDef?.iconKey ?: "timer",
                                         ),
                                     )
@@ -446,7 +469,7 @@ object OnboardingLogic {
                                 focusLabel = assigned.joinToString(" · ") { it.primaryMuscleHint },
                                 ctaLabel = "Start ${assigned.first().label}",
                                 exercises = exList,
-                                durationMinutes = roundEstimateMinutes(exList),
+                                durationMinutes = estimateRoutineDurationMinutes(exList),
                             )
                         }
                     }
@@ -454,21 +477,34 @@ object OnboardingLogic {
                         if (recoveryArts.isNotEmpty()) {
                             val exList = buildList {
                                 recoveryArts.forEachIndexed { i, style ->
-                                    add(plannedFor(style, rounds = 1, workSeconds = 900, restSeconds = 0, uidSuffix = "wed_$i"))
+                                    val rx = TimedWorkoutPrescriptions.martialArtPrescriptionFor(
+                                        style = style,
+                                        experience = experience,
+                                        isSharedOrFinisher = false,
+                                        wantsFatLoss = false,
+                                    )
+                                    add(plannedFor(style, prescription = rx, uidSuffix = "wed_$i"))
                                 }
                                 if ("worlds_greatest_stretch" in libById) {
                                     val sDef = libById["worlds_greatest_stretch"]
+                                    val sRx = TimedWorkoutPrescriptions.prescriptionForArchetype(
+                                        archetype = TimedActivityArchetype.StretchingMobility,
+                                        experience = experience,
+                                        isSharedOrFinisher = true,
+                                        wantsFatLoss = false,
+                                        exerciseId = "worlds_greatest_stretch",
+                                    )
                                     add(
                                         PlannedExercise(
                                             id = "ma_stretch_wed",
                                             exerciseId = "worlds_greatest_stretch",
                                             name = sDef?.name ?: "World's Greatest Stretch",
                                             trackingMode = ExerciseTrackingMode.TimeBased,
-                                            sets = 2,
+                                            sets = sRx.rounds,
                                             reps = 10,
-                                            rounds = 2,
-                                            workSeconds = 45,
-                                            restSeconds = 15,
+                                            rounds = sRx.rounds,
+                                            workSeconds = sRx.workSeconds,
+                                            restSeconds = sRx.restSeconds,
                                             iconKey = sDef?.iconKey ?: "self_improvement",
                                         ),
                                     )
@@ -478,11 +514,18 @@ object OnboardingLogic {
                                 title = "${recoveryArts.first().label} & Recovery",
                                 focusLabel = "Flow & Mobility",
                                 exercises = exList,
-                                durationMinutes = roundEstimateMinutes(exList),
+                                durationMinutes = estimateRoutineDurationMinutes(exList),
                             )
                         } else {
                             val stretchOnly = day.exercises.filterNot { it.exerciseId == "tai_chi" }
-                            if (stretchOnly.isNotEmpty()) day.copy(exercises = stretchOnly) else day
+                            if (stretchOnly.isNotEmpty()) {
+                                day.copy(
+                                    exercises = stretchOnly,
+                                    durationMinutes = estimateRoutineDurationMinutes(stretchOnly),
+                                )
+                            } else {
+                                day
+                            }
                         }
                     }
                     else -> day
@@ -538,14 +581,16 @@ object OnboardingLogic {
         val updatedDays = preset.days.mapIndexed { idx, day ->
             val arts = additionsByDay[idx] ?: return@mapIndexed day
             val existingIds = day.exercises.map { it.exerciseId }.toSet()
-            val rounds = if (arts.size >= 2) 2 else 3
             val newPlanned = arts.mapIndexedNotNull { i, style ->
-                val workSec = if (style.bucket == MartialArtBucket.RecoveryFlow) 300 else if (wantsFatLoss) 180 else 150
+                val rx = TimedWorkoutPrescriptions.martialArtPrescriptionFor(
+                    style = style,
+                    experience = experience,
+                    isSharedOrFinisher = true,
+                    wantsFatLoss = wantsFatLoss,
+                )
                 val p = plannedFor(
                     style = style,
-                    rounds = rounds,
-                    workSeconds = workSec,
-                    restSeconds = if (style.bucket == MartialArtBucket.RecoveryFlow) 0 else 60,
+                    prescription = rx,
                     uidSuffix = "${day.key}_$i",
                 )
                 if (p.exerciseId in existingIds) null else p
@@ -557,7 +602,7 @@ object OnboardingLogic {
             day.copy(
                 exercises = combined,
                 focusLabel = updatedFocus,
-                durationMinutes = (day.durationMinutes + roundEstimateMinutes(newPlanned)).coerceAtMost(120),
+                durationMinutes = estimateRoutineDurationMinutes(combined).coerceAtMost(180),
             )
         }
         return preset.copy(days = updatedDays)

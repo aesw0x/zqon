@@ -41,11 +41,22 @@ object ZyqonExerciseCatalogLoader {
                         ExerciseTrackingMode.SetsReps
                     }
 
+                    val category = obj.optString("category", "Strength")
+                    val timedDefaults = if (mode == ExerciseTrackingMode.TimeBased) {
+                        TimedWorkoutPrescriptions.catalogDefaultFor(
+                            exerciseId = id,
+                            category = category,
+                            name = name,
+                        )
+                    } else {
+                        null
+                    }
+
                     add(
                         ExerciseDefinition(
                             id = id,
                             name = name,
-                            category = obj.optString("category", "Strength"),
+                            category = category,
                             muscles = combinedMuscles,
                             equipment = obj.optString("equipment", "Bodyweight"),
                             pbWeightKg = 0.0,
@@ -56,10 +67,10 @@ object ZyqonExerciseCatalogLoader {
                             secondaryMuscles = secondary,
                             difficulty = obj.optString("level", "Intermediate"),
                             defaultTrackingMode = mode,
-                            defaultSetsOrRounds = 3,
-                            defaultRepsOrSeconds = if (mode == ExerciseTrackingMode.TimeBased) 45 else 12,
+                            defaultSetsOrRounds = timedDefaults?.rounds ?: 3,
+                            defaultRepsOrSeconds = timedDefaults?.workSeconds ?: 12,
                             defaultWeightKg = 0.0,
-                            defaultRestSeconds = if (mode == ExerciseTrackingMode.TimeBased) 20 else 60,
+                            defaultRestSeconds = timedDefaults?.restSeconds ?: 60,
                             iconKey = obj.optString("iconKey", "fitness_center"),
                             bookmarked = false,
                         ),

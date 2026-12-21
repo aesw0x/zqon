@@ -887,13 +887,20 @@ fun targetIdForMuscleName(muscle: String): String? {
 
 fun estimateRoutineDurationMinutes(exercises: List<PlannedExercise>): Int {
     if (exercises.isEmpty()) return 0
-    val totalSeconds = exercises.sumOf { ex ->
+    val exerciseSeconds = exercises.sumOf { ex ->
         when (ex.trackingMode) {
-            ExerciseTrackingMode.SetsReps -> ex.sets * (40 + ex.restSeconds)
-            ExerciseTrackingMode.TimeBased -> ex.rounds * (ex.workSeconds + ex.restSeconds)
+            ExerciseTrackingMode.SetsReps -> {
+                val sets = ex.sets.coerceAtLeast(1)
+                sets * 40 + (sets - 1) * ex.restSeconds.coerceAtLeast(0)
+            }
+            ExerciseTrackingMode.TimeBased -> {
+                val rounds = ex.rounds.coerceAtLeast(1)
+                rounds * ex.workSeconds.coerceAtLeast(1) + (rounds - 1) * ex.restSeconds.coerceAtLeast(0)
+            }
         }
     }
-    return (totalSeconds / 60).coerceAtLeast(8)
+    val transitionSeconds = (exercises.size - 1).coerceAtLeast(0) * 30
+    return ((exerciseSeconds + transitionSeconds + 30) / 60).coerceAtLeast(1)
 }
 
 fun formatWeight(kg: Double, useMetricUnits: Boolean): String {

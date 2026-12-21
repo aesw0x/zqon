@@ -6,6 +6,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -116,9 +117,21 @@ object ZyqonMotion {
     fun horizontalTabTransition(
         direction: Int,
         reducedMotion: Boolean = false,
+        isPredictiveBack: Boolean = false,
     ): ContentTransform {
         if (reducedMotion) {
             return fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+        }
+        if (isPredictiveBack) {
+            val slideSpec = tween<IntOffset>(durationMillis = 360, easing = LinearEasing)
+            val fadeSpec = tween<Float>(durationMillis = 360, easing = LinearEasing)
+            return (
+                fadeIn(animationSpec = fadeSpec, initialAlpha = 0.6f) +
+                    slideInHorizontally(animationSpec = slideSpec) { width -> direction * width }
+                ) togetherWith (
+                fadeOut(animationSpec = fadeSpec, targetAlpha = 0.25f) +
+                    slideOutHorizontally(animationSpec = slideSpec) { width -> -direction * width }
+                )
         }
         val slideSpec = tween<IntOffset>(durationMillis = EnterDurationMs, easing = SmoothEase)
         val fadeSpec = tween<Float>(durationMillis = FadeDurationMs)
@@ -137,9 +150,22 @@ object ZyqonMotion {
         exitingHome: Boolean = false,
         targetZIndex: Float = if (isPop) 0f else 1f,
         reducedMotion: Boolean = false,
+        isPredictiveBack: Boolean = false,
     ): ContentTransform {
         if (reducedMotion) {
             return (fadeIn(tween(1)) togetherWith fadeOut(tween(1))).apply {
+                targetContentZIndex = targetZIndex
+            }
+        }
+        if (isPredictiveBack && isPop) {
+            val linearSlide = tween<IntOffset>(durationMillis = 360, easing = LinearEasing)
+            val linearScale = tween<Float>(durationMillis = 360, easing = LinearEasing)
+            val linearFade = tween<Float>(durationMillis = 360, easing = LinearEasing)
+            val enter = fadeIn(animationSpec = linearFade, initialAlpha = 0.65f) +
+                scaleIn(animationSpec = linearScale, initialScale = 0.92f)
+            val exit = fadeOut(animationSpec = linearFade, targetAlpha = 0.25f) +
+                slideOutHorizontally(animationSpec = linearSlide) { it }
+            return (enter togetherWith exit).apply {
                 targetContentZIndex = targetZIndex
             }
         }
@@ -183,9 +209,21 @@ object ZyqonMotion {
     fun contentSwitchTransition(
         direction: Int,
         reducedMotion: Boolean = false,
+        isPredictiveBack: Boolean = false,
     ): ContentTransform {
         if (reducedMotion) {
             return fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+        }
+        if (isPredictiveBack) {
+            val linearSlide = tween<IntOffset>(durationMillis = 300, easing = LinearEasing)
+            val linearFade = tween<Float>(durationMillis = 300, easing = LinearEasing)
+            return (
+                fadeIn(animationSpec = linearFade, initialAlpha = 0.4f) +
+                    slideInHorizontally(animationSpec = linearSlide) { width -> direction * width / 3 }
+                ) togetherWith (
+                fadeOut(animationSpec = linearFade, targetAlpha = 0.2f) +
+                    slideOutHorizontally(animationSpec = linearSlide) { width -> -direction * width / 3 }
+                )
         }
         val slideSpec = tween<IntOffset>(durationMillis = 320, easing = FastOutSlowInEasing)
         return (
