@@ -380,10 +380,6 @@ fun WorkoutHomeScreen(
                             )
                         }
 
-                        item(key = "weekly_stats") {
-                            weeklyStatsCard(180.dp)
-                        }
-
                         item(key = "daily_readiness") {
                             DailyReadinessSection(
                                 appState = appState,
@@ -392,6 +388,10 @@ fun WorkoutHomeScreen(
                                 onOpenSteps = onOpenSteps,
                                 modifier = Modifier.fillMaxWidth(),
                             )
+                        }
+
+                        item(key = "weekly_stats") {
+                            weeklyStatsCard(180.dp)
                         }
                     }
                 }
@@ -465,19 +465,6 @@ fun WorkoutHomeScreen(
                         )
                     }
 
-                    item(key = "weekly_stats") {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .widthIn(max = ZyqonContentMaxWidth)
-                                .padding(
-                                    horizontal = FrostedSpacing.pageGutter,
-                                ),
-                        ) {
-                            weeklyStatsCard(220.dp)
-                        }
-                    }
-
                     item(key = "daily_readiness") {
                         DailyReadinessSection(
                             appState = appState,
@@ -489,6 +476,19 @@ fun WorkoutHomeScreen(
                                 .widthIn(max = ZyqonContentMaxWidth)
                                 .padding(horizontal = FrostedSpacing.pageGutter),
                         )
+                    }
+
+                    item(key = "weekly_stats") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(
+                                    horizontal = FrostedSpacing.pageGutter,
+                                ),
+                        ) {
+                            weeklyStatsCard(220.dp)
+                        }
                     }
                 }
             }
