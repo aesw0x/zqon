@@ -4,6 +4,7 @@ import com.aeswox.zqon.data.ActiveWorkoutDraft
 import com.aeswox.zqon.data.CompletedWorkoutLog
 import com.aeswox.zqon.data.MealType
 import com.aeswox.zqon.data.PlannedExercise
+import com.aeswox.zqon.data.SessionPersonalRecord
 import com.aeswox.zqon.ui.workouts.WorkoutCategory
 import java.time.LocalDate
 
@@ -16,7 +17,10 @@ sealed interface AddExerciseTarget {
 sealed interface ZyqonDestination {
     data class WeeklyPlanner(val initialDayKey: String = "mon") : ZyqonDestination
     data class WorkoutDetail(val routineId: String) : ZyqonDestination
-    data class ExerciseDetail(val exerciseId: String) : ZyqonDestination
+    data class ExerciseDetail(
+        val exerciseId: String,
+        val sourceWeeklyDayKey: String? = null,
+    ) : ZyqonDestination
     data class ExerciseLibrary(val initialMuscleFilter: String = "All") : ZyqonDestination
     data class CreateWorkout(val editingRoutineId: String? = null) : ZyqonDestination
     data class AddExercise(
@@ -30,7 +34,10 @@ sealed interface ZyqonDestination {
         val category: WorkoutCategory? = null,
         val initialDraft: ActiveWorkoutDraft? = null,
     ) : ZyqonDestination
-    data class WorkoutComplete(val summary: CompletedWorkoutLog) : ZyqonDestination
+    data class WorkoutComplete(
+        val summary: CompletedWorkoutLog,
+        val personalRecords: List<SessionPersonalRecord> = emptyList(),
+    ) : ZyqonDestination
     data object WeeklyHistory : ZyqonDestination
     data object Stats : ZyqonDestination
     data object Profile : ZyqonDestination

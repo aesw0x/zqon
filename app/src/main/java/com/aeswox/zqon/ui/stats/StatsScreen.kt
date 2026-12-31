@@ -39,22 +39,28 @@ import androidx.compose.ui.unit.dp
 import com.aeswox.frostedjelly.core.components.FrostedActivityTimelineChart
 import com.aeswox.frostedjelly.core.components.FrostedChartEntry
 import com.aeswox.frostedjelly.core.components.FrostedMorphingMenuItem
-import com.aeswox.frostedjelly.core.components.FrostedMorphingOverflowMenu
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.FrostedConcentricRings
 import com.aeswox.frostedjelly.core.motion.FrostedNumberPopInText
 import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
+import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.R
 import com.aeswox.zqon.data.CardioFitnessSnapshot
+import com.aeswox.zqon.data.StrengthStandardsReport
+import com.aeswox.zqon.data.WeekStartDay
 import com.aeswox.zqon.data.ZyqonAppState
+import com.aeswox.zqon.data.computeStrengthStandards
+import com.aeswox.zqon.data.effectiveHydrationGoalMl
 import com.aeswox.zqon.data.formatCommaNumber
 import com.aeswox.zqon.data.formatDistance
 import com.aeswox.zqon.data.formatVolume
 import com.aeswox.zqon.data.formatWaterGoal
+import com.aeswox.zqon.data.formatWeight
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
 import com.aeswox.zqon.ui.components.ZyqonBarSegment
 import com.aeswox.zqon.ui.components.ZyqonContentMaxWidth
+import com.aeswox.zqon.ui.components.ZyqonFloatingOverflowOverlay
 import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonInteractiveCard
@@ -63,6 +69,8 @@ import com.aeswox.zqon.ui.components.ZyqonSegmentedBar
 import com.aeswox.zqon.ui.components.ZyqonStatTileCard
 import com.aeswox.zqon.ui.components.ZyqonSubscreenHeader
 import com.aeswox.zqon.ui.components.ZyqonVolumeBarRow
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -102,11 +110,15 @@ fun StatsScreen(
             }
         }
     }
-    val weeklyDaily = remember(appState.thisWeekLogs) {
+    val weeklyDaily = remember(appState.thisWeekLogs, appState.preferences.weekStartDay) {
         appState.weeklyDailyMinutes()
     }
-    val weeklyChartEntries = remember(weeklyDaily) {
-        val dayLabels = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+    val weeklyChartEntries = remember(weeklyDaily, appState.preferences.weekStartDay) {
+        val dayLabels = if (appState.preferences.weekStartDay == WeekStartDay.Sunday) {
+            listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
+        } else {
+            listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
+        }
         weeklyDaily.mapIndexed { idx, (label, mins) ->
             FrostedChartEntry(
                 label = dayLabels.getOrElse(idx) { label },
@@ -126,6 +138,23 @@ fun StatsScreen(
             )
         }
     }
+    val strengthReport = remember(
+        appState.exercisePbs,
+        appState.bodyWeightKg,
+        appState.preferences.athleteGender,
+        appState.ageYears,
+        appState.muscleTargets,
+        appState.thisWeekLogs,
+    ) {
+        computeStrengthStandards(appState)
+    }
+
+    val statsHazeState = remember { HazeState() }
+    val weeklyHistoryLabel = stringResource(R.string.menu_weekly_history)
+    val muscleTargetsLabel = stringResource(R.string.menu_muscle_targets)
+    val themeToggleLabel = stringResource(
+        if (darkTheme) R.string.menu_light_mode else R.string.menu_dark_mode,
+    )
 
     Box(
         modifier = modifier
@@ -133,9 +162,15 @@ fun StatsScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("stats_screen"),
     ) {
-        ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = statsHazeState)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
 
-        LazyColumn(
+            LazyColumn(
             modifier = Modifier
                 .physicsBounceOverscroll()
                 .fillMaxSize()
@@ -317,6 +352,22 @@ fun StatsScreen(
                 }
             }
 
+            if (strengthReport != null) {
+                item(key = "stats_strength_standards") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = ZyqonContentMaxWidth)
+                            .padding(horizontal = FrostedSpacing.pageGutter),
+                    ) {
+                        StrengthStandardsCard(
+                            report = strengthReport,
+                            useMetricUnits = appState.preferences.useMetricUnits,
+                        )
+                    }
+                }
+            }
+
             item(key = "stats_muscle_split") {
                 Box(
                     modifier = Modifier
@@ -332,6 +383,30 @@ fun StatsScreen(
                 }
             }
         }
+        }
+        ZyqonFloatingOverflowOverlay(
+            items = listOf(
+                FrostedMorphingMenuItem(
+                    label = weeklyHistoryLabel,
+                    icon = ZyqonIcons.CalendarToday,
+                    onClick = onOpenWeeklyHistory,
+                ),
+                FrostedMorphingMenuItem(
+                    label = muscleTargetsLabel,
+                    icon = ZyqonIcons.Tune,
+                    onClick = onOpenMuscleTargets,
+                ),
+                FrostedMorphingMenuItem(
+                    label = themeToggleLabel,
+                    icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
+                    onClick = onToggleDarkTheme,
+                ),
+            ),
+            hazeState = statsHazeState,
+            topPadding = FrostedSpacing.sm,
+            contentDescription = stringResource(R.string.cd_more_options),
+            testTag = "stats_more_menu_button",
+        )
     }
 }
 
@@ -354,27 +429,7 @@ private fun StatsHeader(
         title = stringResource(R.string.stats_screen_title),
         onBack = onBack,
         trailing = {
-            FrostedMorphingOverflowMenu(
-                items = listOf(
-                    FrostedMorphingMenuItem(
-                        label = weeklyHistoryLabel,
-                        icon = ZyqonIcons.CalendarToday,
-                        onClick = onOpenWeeklyHistory,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = muscleTargetsLabel,
-                        icon = ZyqonIcons.Tune,
-                        onClick = onOpenMuscleTargets,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = themeToggleLabel,
-                        icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
-                        onClick = onToggleDarkTheme,
-                    ),
-                ),
-                contentDescription = stringResource(R.string.cd_more_options),
-                modifier = Modifier.testTag("stats_more_menu_button"),
-            )
+            Spacer(modifier = Modifier.size(FrostedSize.minimumTouchTarget))
         },
     )
 }
@@ -388,14 +443,15 @@ private fun DailyActivityRingsCard(
     val useMetric = appState.preferences.useMetricUnits
     val stepsProgress = appState.steps.rawProgressFraction.coerceIn(0f, 1.18f)
     val activeMinProgress = appState.todayActiveMinutesProgress.coerceIn(0f, 1.18f)
-    val hydrationProgress = appState.hydration.rawProgressFraction.coerceIn(0f, 1.18f)
+    val effectiveGoalMl = effectiveHydrationGoalMl(appState).coerceAtLeast(1)
+    val hydrationProgress = (appState.hydration.totalMl.toFloat() / effectiveGoalMl).coerceIn(0f, 1.18f)
 
     val outerColor = MaterialTheme.colorScheme.onSurface
     val middleColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.72f)
     val innerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.50f)
 
     val waterDoneText = formatWaterGoal(appState.hydration.totalMl, useMetric)
-    val waterGoalText = formatWaterGoal(appState.hydration.goalMl, useMetric)
+    val waterGoalText = formatWaterGoal(effectiveGoalMl, useMetric)
     val summaryDesc = "Daily activity rings: " +
         "Steps ${appState.steps.todaySteps} of ${appState.steps.dailyGoal}, " +
         "Active minutes ${appState.todayActiveMinutes} of ${appState.dailyActiveMinutesGoal}, " +
@@ -815,6 +871,93 @@ private fun MuscleSplitCard(
                         empty = entry.empty,
                         modifier = Modifier.testTag("muscle_split_${entry.id}"),
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StrengthStandardsCard(
+    report: StrengthStandardsReport,
+    useMetricUnits: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val balanceHighlighted = report.balanceHeadline == "Balanced"
+    FrostedQuietCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("stats_strength_standards_card"),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(FrostedSpacing.md),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "Strength Standards",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                ZyqonInfoBadge(
+                    text = report.balanceHeadline,
+                    highlighted = balanceHighlighted,
+                )
+            }
+            Text(
+                text = report.balanceDetail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (report.lifts.isNotEmpty()) {
+                val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.sm)) {
+                    report.lifts.forEachIndexed { idx, lift ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = lift.name,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = "${formatWeight(lift.bestWeightKg, useMetricUnits)} × ${lift.bestReps}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xxs),
+                            ) {
+                                Text(
+                                    text = "${"%.2f".format(lift.bodyWeightRatio)}× BW",
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                ZyqonInfoBadge(
+                                    text = lift.tierLabel,
+                                    highlighted = lift.tierLabel == "Proficient" || lift.tierLabel == "Advanced",
+                                )
+                            }
+                        }
+                        if (idx < report.lifts.lastIndex) {
+                            HorizontalDivider(thickness = 1.dp, color = dividerColor)
+                        }
+                    }
                 }
             }
         }

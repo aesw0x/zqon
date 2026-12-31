@@ -53,6 +53,7 @@ import com.aeswox.frostedjelly.core.theme.FrostedRadius
 import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.data.HydrationState
+import com.aeswox.zqon.data.WaterLogEntry
 import com.aeswox.zqon.data.formatWaterGoal
 import com.aeswox.zqon.data.formatWaterVolume
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
@@ -87,15 +88,21 @@ fun WaterIntakeScreen(
     onRemoveEntry: (String) -> Unit,
     onUpdateHydrationGoal: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    sweatBonusMl: Int = 0,
+    onRestoreEntry: ((WaterLogEntry) -> Unit)? = null,
 ) {
     val navigationBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val haptics = rememberFrostedHaptics()
-    val goalBadge = formatWaterGoal(hydration.goalMl, useMetricUnits)
+    val effectiveGoalMl = (hydration.goalMl + sweatBonusMl).coerceIn(1, 6500)
+    val effectiveProgress = (hydration.totalMl.toFloat() / effectiveGoalMl).coerceIn(0f, 1f)
+    val effectivePercent = ((hydration.totalMl.toFloat() / effectiveGoalMl) * 100f).roundToInt()
+    val goalBadge = formatWaterGoal(effectiveGoalMl, useMetricUnits)
     val quickAmounts = if (useMetricUnits) MetricWaterAmounts else ImperialWaterAmountsMl
     val todayEntries = hydration.todayEntries
 
     var activeSheet by remember { mutableStateOf<WaterSheet?>(null) }
     var lastAddedMl by remember { mutableIntStateOf(0) }
+    var deletedEntry by remember { mutableStateOf<WaterLogEntry?>(null) }
     var deletedAmountMl by remember { mutableIntStateOf(0) }
     var isUndoMode by remember { mutableStateOf(false) }
     var showWaterToast by remember { mutableStateOf(false) }
@@ -109,7 +116,7 @@ fun WaterIntakeScreen(
     }
 
     val logWaterWithToast: (Int) -> Unit = { ml ->
-        val crossedGoal = hydration.totalMl < hydration.goalMl && (hydration.totalMl + ml) >= hydration.goalMl
+        val crossedGoal = hydration.totalMl < effectiveGoalMl && (hydration.totalMl + ml) >= effectiveGoalMl
         haptics.perform(if (crossedGoal) FrostedHapticType.Milestone else FrostedHapticType.Confirm)
         isUndoMode = false
         lastAddedMl = ml
@@ -167,19 +174,27 @@ fun WaterIntakeScreen(
                 }
 
                 item(key = "water_ring") {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .widthIn(max = ZyqonContentMaxWidth)
                             .padding(vertical = FrostedSpacing.sm),
-                        contentAlignment = Alignment.Center,
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
                     ) {
                         ZyqonProgressRing(
-                            progress = hydration.progressFraction,
+                            progress = effectiveProgress,
                             centerPrimaryText = formatWaterVolume(hydration.totalMl, useMetricUnits),
-                            centerSecondaryText = "${hydration.percentComplete}% of goal",
-                            accessibleSummary = "Hydration progress: ${formatWaterVolume(hydration.totalMl, useMetricUnits)} of ${formatWaterVolume(hydration.goalMl, useMetricUnits)}, ${hydration.percentComplete} percent of daily goal",
+                            centerSecondaryText = "$effectivePercent% of goal",
+                            accessibleSummary = "Hydration progress: ${formatWaterVolume(hydration.totalMl, useMetricUnits)} of ${formatWaterVolume(effectiveGoalMl, useMetricUnits)}, $effectivePercent percent of daily goal",
                         )
+                        if (sweatBonusMl > 0) {
+                            Text(
+                                text = "+${formatWaterVolume(sweatBonusMl, useMetricUnits)} added for today's workout",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
 
@@ -292,6 +307,7 @@ fun WaterIntakeScreen(
                                                         haptic = FrostedHapticType.None,
                                                         onClick = {
                                                             haptics.perform(FrostedHapticType.Reject)
+                                                            deletedEntry = entry
                                                             deletedAmountMl = entry.amountMl
                                                             isUndoMode = true
                                                             showWaterToast = true
@@ -402,7 +418,7 @@ fun WaterIntakeScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "${formatWaterVolume(hydration.totalMl, useMetricUnits)} / ${formatWaterVolume(hydration.goalMl, useMetricUnits)} today",
+                        text = "${formatWaterVolume(hydration.totalMl, useMetricUnits)} / ${formatWaterVolume(effectiveGoalMl, useMetricUnits)} today",
                         style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -412,11 +428,17 @@ fun WaterIntakeScreen(
                         label = "Undo",
                         icon = ZyqonIcons.ArrowBack,
                         onClick = {
+                            val entryToRestore = deletedEntry
                             val restoreMl = deletedAmountMl
+                            deletedEntry = null
                             deletedAmountMl = 0
                             isUndoMode = false
                             showWaterToast = false
-                            onAddWater(restoreMl)
+                            if (entryToRestore != null && onRestoreEntry != null) {
+                                onRestoreEntry(entryToRestore)
+                            } else {
+                                onAddWater(restoreMl)
+                            }
                         },
                     )
                 }
@@ -469,6 +491,7 @@ fun WaterIntakeScreen(
             WaterSheet.CustomAmount -> {
                 var customMl by remember(useMetricUnits) { mutableIntStateOf(if (useMetricUnits) 350 else 355) }
                 val stepMl = if (useMetricUnits) 50 else 59 // 2 oz steps
+                val minCustomMl = if (useMetricUnits) 50 else 59
                 ZyqonSheetContainer(
                     title = "Custom Water Amount",
                     primaryActionText = "Add ${formatWaterVolume(customMl, useMetricUnits)}",
@@ -482,9 +505,9 @@ fun WaterIntakeScreen(
                         label = "Volume",
                         subtitle = if (useMetricUnits) "Step ±50 ml" else "Step ±2 oz",
                         valueText = formatWaterVolume(customMl, useMetricUnits),
-                        canDecrement = customMl > 50,
+                        canDecrement = customMl > minCustomMl,
                         canIncrement = customMl < 2000,
-                        onDecrement = { customMl = (customMl - stepMl).coerceAtLeast(50) },
+                        onDecrement = { customMl = (customMl - stepMl).coerceAtLeast(minCustomMl) },
                         onIncrement = { customMl = (customMl + stepMl).coerceAtMost(2000) },
                         directInputText = if (useMetricUnits) {
                             customMl.toString()
@@ -494,7 +517,7 @@ fun WaterIntakeScreen(
                         onDirectInput = { text ->
                             text.toIntOrNull()?.let { parsed ->
                                 val ml = if (useMetricUnits) parsed else (parsed * 29.5735).roundToInt()
-                                customMl = ml.coerceIn(50, 2000)
+                                customMl = ml.coerceIn(minCustomMl, 2000)
                             }
                         },
                     )

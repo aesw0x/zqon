@@ -15,10 +15,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -26,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,7 +36,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -46,6 +50,7 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -57,13 +62,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.aeswox.frostedjelly.core.motion.FrostedHapticType
 import com.aeswox.frostedjelly.core.motion.jellyClick
+import com.aeswox.frostedjelly.core.motion.rememberFrostedReducedMotion
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-private val MonthLabelFormat = DateTimeFormatter.ofPattern("MMMM yyyy")
+private val MonthLabelFormat = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
+private val DayA11yFormat = DateTimeFormatter.ofPattern("MMMM d", Locale.US)
 private val CalendarWeekdaysMondayFirst = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 private val CalendarWeekdaysSundayFirst = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
 private val CalendarChevronRightIcon = ImageVector.Builder(
@@ -119,10 +127,25 @@ fun FrostedCalendarCard(
     markedDates: Set<LocalDate> = emptySet(),
     firstDayOfWeek: DayOfWeek = DayOfWeek.MONDAY,
     onDateSelected: (LocalDate) -> Unit = {},
+    dateIntensity: (LocalDate) -> Float = { 0f },
+    footerContent: (@Composable (visibleMonth: YearMonth, selectedDate: LocalDate) -> Unit)? = null,
+    today: LocalDate = LocalDate.now(),
 ) {
     var visibleMonth by rememberSaveable { mutableStateOf(initialMonth) }
     var selectedDate by rememberSaveable { mutableStateOf(initialSelectedDate) }
-    val today = remember { LocalDate.now() }
+    var previousToday by rememberSaveable { mutableStateOf(today) }
+    LaunchedEffect(today) {
+        if (today != previousToday) {
+            if (selectedDate == previousToday) {
+                selectedDate = today
+            }
+            if (visibleMonth == YearMonth.from(previousToday)) {
+                visibleMonth = YearMonth.from(today)
+            }
+            previousToday = today
+        }
+    }
+    val reducedMotion = rememberFrostedReducedMotion()
     val weekdayLabels = if (firstDayOfWeek == DayOfWeek.SUNDAY) {
         CalendarWeekdaysSundayFirst
     } else {
@@ -166,6 +189,8 @@ fun FrostedCalendarCard(
                     text = weekday,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier.weight(1f),
                     textAlign = TextAlign.Center,
                 )
@@ -177,20 +202,24 @@ fun FrostedCalendarCard(
         AnimatedContent(
             targetState = visibleMonth,
             transitionSpec = {
-                val direction = if (targetState > initialState) 1 else -1
-                val slideSpec = tween<IntOffset>(
-                    durationMillis = 320,
-                    easing = FastOutSlowInEasing,
-                )
-                val enterDistance: (Int) -> Int = { width -> direction * width / 12 }
-                val exitDistance: (Int) -> Int = { width -> -direction * width / 12 }
-                (
-                    fadeIn(tween(240)) +
-                        slideInHorizontally(animationSpec = slideSpec, initialOffsetX = enterDistance)
-                    ) togetherWith (
-                    fadeOut(tween(180)) +
-                        slideOutHorizontally(animationSpec = slideSpec, targetOffsetX = exitDistance)
+                if (reducedMotion) {
+                    fadeIn(tween(1)) togetherWith fadeOut(tween(1))
+                } else {
+                    val direction = if (targetState > initialState) 1 else -1
+                    val slideSpec = tween<IntOffset>(
+                        durationMillis = 320,
+                        easing = FastOutSlowInEasing,
                     )
+                    val enterDistance: (Int) -> Int = { width -> direction * width / 12 }
+                    val exitDistance: (Int) -> Int = { width -> -direction * width / 12 }
+                    (
+                        fadeIn(tween(240)) +
+                            slideInHorizontally(animationSpec = slideSpec, initialOffsetX = enterDistance)
+                        ) togetherWith (
+                        fadeOut(tween(180)) +
+                            slideOutHorizontally(animationSpec = slideSpec, targetOffsetX = exitDistance)
+                        )
+                }
             },
             label = "calendarMonthTransition",
         ) { month ->
@@ -200,11 +229,17 @@ fun FrostedCalendarCard(
                 today = today,
                 markedDates = markedDates,
                 firstDayOfWeek = firstDayOfWeek,
+                dateIntensity = dateIntensity,
                 onDateSelected = { date ->
                     selectedDate = date
                     onDateSelected(date)
                 },
             )
+        }
+
+        if (footerContent != null) {
+            Spacer(modifier = Modifier.height(FrostedSpacing.md))
+            footerContent(visibleMonth, selectedDate)
         }
     }
 }
@@ -214,9 +249,16 @@ private fun CalendarNavigationButton(
     isPrevious: Boolean,
     onClick: () -> Unit,
 ) {
+    var focused by remember { mutableStateOf(false) }
+    val focusColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
     Box(
         modifier = Modifier
             .size(48.dp)
+            .clip(CircleShape)
+            .onFocusChanged { focused = it.isFocused }
+            .drawBehind {
+                if (focused) drawCircle(focusColor)
+            }
             .jellyClick(role = Role.Button, haptic = FrostedHapticType.Tap, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -238,20 +280,22 @@ private fun CalendarMonthGrid(
     today: LocalDate,
     markedDates: Set<LocalDate>,
     firstDayOfWeek: DayOfWeek,
+    dateIntensity: (LocalDate) -> Float,
     onDateSelected: (LocalDate) -> Unit,
 ) {
     val firstDayOffset = (month.atDay(1).dayOfWeek.value - firstDayOfWeek.value + 7) % 7
     val daysInMonth = month.lengthOfMonth()
+    val weekRows = ((firstDayOffset + daysInMonth + 6) / 7).coerceIn(4, 6)
 
     Column {
-        repeat(6) { week ->
+        repeat(weekRows) { week ->
             Row(modifier = Modifier.fillMaxWidth()) {
                 repeat(7) { dayIndex ->
                     val dayNumber = week * 7 + dayIndex - firstDayOffset + 1
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .aspectRatio(1f),
+                            .heightIn(min = 48.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (dayNumber in 1..daysInMonth) {
@@ -262,6 +306,7 @@ private fun CalendarMonthGrid(
                                     month == YearMonth.from(selectedDate),
                                 isToday = date == today,
                                 isMarked = date in markedDates,
+                                intensity = dateIntensity(date).coerceIn(0f, 1f),
                                 onClick = { onDateSelected(date) },
                             )
                         }
@@ -278,10 +323,12 @@ private fun CalendarDay(
     isSelected: Boolean,
     isToday: Boolean,
     isMarked: Boolean,
+    intensity: Float,
     onClick: () -> Unit,
 ) {
     val containerColor = when {
         isSelected -> MaterialTheme.colorScheme.onSurface
+        intensity > 0f -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f + 0.10f * intensity)
         isToday -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
         else -> Color.Transparent
     }
@@ -295,37 +342,58 @@ private fun CalendarDay(
     } else {
         MaterialTheme.colorScheme.onSurfaceVariant
     }
+    val a11yDescription = buildString {
+        append(date.format(DayA11yFormat))
+        if (isToday) append(", today")
+        if (isMarked) append(", workout logged")
+    }
+
+    var focused by remember { mutableStateOf(false) }
+    val focusColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.14f)
 
     Box(
         modifier = Modifier
-            .fillMaxSize()
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(FrostedSquircleShape)
+            .onFocusChanged { focused = it.isFocused }
+            .drawBehind {
+                if (focused) drawRect(focusColor)
+            }
             .jellyClick(
                 role = Role.Button,
                 haptic = if (isSelected) FrostedHapticType.None else FrostedHapticType.Selection,
                 onClick = onClick,
             )
-            .semantics { selected = isSelected },
+            .semantics {
+                selected = isSelected
+                contentDescription = a11yDescription
+            },
         contentAlignment = Alignment.Center,
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .size(38.dp)
+                .defaultMinSize(minWidth = 36.dp, minHeight = 38.dp)
                 .clip(FrostedSquircleShape)
-                .background(containerColor),
-            contentAlignment = Alignment.Center,
+                .background(containerColor)
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
         ) {
             Text(
                 text = date.dayOfMonth.toString(),
                 style = MaterialTheme.typography.bodyMedium.copy(
-                    fontWeight = if (isSelected || isToday) FontWeight.SemiBold else FontWeight.Medium,
+                    fontWeight = if (isSelected || isToday || isMarked) FontWeight.SemiBold else FontWeight.Medium,
+                    fontFeatureSettings = "tnum",
                 ),
                 color = textColor,
+                maxLines = 1,
+                softWrap = false,
             )
             if (isMarked) {
+                Spacer(modifier = Modifier.height(2.dp))
                 Box(
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 3.dp)
                         .size(4.dp)
                         .clip(CircleShape)
                         .background(markerColor),

@@ -14,6 +14,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -65,6 +67,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -89,6 +92,9 @@ import com.aeswox.frostedjelly.core.motion.rememberFrostedReducedMotion
 import com.aeswox.frostedjelly.core.theme.FrostedRadius
 import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
+import com.aeswox.zqon.data.MealType
+import com.aeswox.zqon.data.SavedMealItem
+import com.aeswox.zqon.data.formatCommaNumber
 import com.aeswox.zqon.data.computeAgeFromBirthday
 import com.aeswox.zqon.data.formatBirthdayDisplay
 import com.aeswox.zqon.ui.motion.ZyqonMotion
@@ -1103,6 +1109,177 @@ fun ZyqonBirthdayPickerSheetContent(
                     day = parsed.coerceIn(1, maxDayInMonth)
                 }
             },
+        )
+    }
+}
+
+@Composable
+fun ZyqonExerciseNoteSheetContent(
+    exerciseName: String,
+    initialNote: String,
+    onSave: (String) -> Unit,
+    onClear: () -> Unit,
+) {
+    var draft by remember(exerciseName, initialNote) { mutableStateOf(initialNote) }
+    ZyqonSheetContainer(
+        title = "Exercise note",
+        subtitle = exerciseName,
+        primaryActionText = "Save note",
+        onPrimaryAction = { onSave(draft) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs)) {
+            OutlinedTextField(
+                value = draft,
+                onValueChange = { draft = it.take(200) },
+                minLines = 2,
+                maxLines = 4,
+                placeholder = {
+                    Text(
+                        text = "Pin seat height, grip width, or form reminders",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                shape = RoundedCornerShape(20.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("exercise_note_input"),
+            )
+            Text(
+                text = "${draft.length}/200",
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.End),
+            )
+        }
+        if (initialNote.isNotBlank()) {
+            ZyqonSecondaryPillButton(
+                text = "Clear note",
+                onClick = onClear,
+                modifier = Modifier.testTag("exercise_note_clear_button"),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ZyqonSaveMealComboSheetContent(
+    defaultName: String,
+    defaultMealType: MealType,
+    items: List<SavedMealItem>,
+    onSave: (name: String, mealType: MealType) -> Unit,
+) {
+    var name by remember(defaultName) { mutableStateOf(defaultName) }
+    var selectedMeal by remember(defaultMealType) { mutableStateOf(defaultMealType) }
+    val totalKcal = remember(items) { items.sumOf { it.calories } }
+    val totalProtein = remember(items) { items.sumOf { it.proteinG } }
+
+    ZyqonSheetContainer(
+        title = "Save meal combo",
+        subtitle = "${items.size} item${if (items.size == 1) "" else "s"} · ${formatCommaNumber(totalKcal)} kcal · P ${totalProtein}g",
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xxs)) {
+            Text(
+                text = "Meal name",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it.take(60) },
+                singleLine = true,
+                placeholder = {
+                    Text(
+                        text = "Name this meal (e.g. Morning Oats)",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                shape = RoundedCornerShape(20.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = Color.Transparent,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.65f),
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f),
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("save_meal_combo_name_input"),
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs)) {
+            Text(
+                text = "Default meal",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+            ) {
+                MealType.entries.forEach { meal ->
+                    ZyqonFilterChip(
+                        label = meal.label,
+                        selected = selectedMeal == meal,
+                        onClick = { selectedMeal = meal },
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+                .padding(FrostedSpacing.sm),
+            verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xxs),
+        ) {
+            items.take(4).forEach { item ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = item.name,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(FrostedSpacing.xs))
+                    Text(
+                        text = "${formatCommaNumber(item.calories)} kcal",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (items.size > 4) {
+                Text(
+                    text = "+${items.size - 4} more",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        ZyqonPrimaryActionButton(
+            text = "Save meal",
+            enabled = name.trim().isNotEmpty(),
+            haptic = FrostedHapticType.Confirm,
+            onClick = { onSave(name.trim(), selectedMeal) },
+            modifier = Modifier.testTag("save_meal_combo_confirm_button"),
         )
     }
 }

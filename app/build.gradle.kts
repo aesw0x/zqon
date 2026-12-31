@@ -11,8 +11,21 @@ android {
         applicationId = "com.aeswox.zqon"
         minSdk = 31
         targetSdk = 36
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 9
+        versionName = "1.0.8"
+    }
+
+    flavorDimensions += "distribution"
+    productFlavors {
+        create("github") {
+            dimension = "distribution"
+            isDefault = true
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "true")
+        }
+        create("play") {
+            dimension = "distribution"
+            buildConfigField("boolean", "ENABLE_SELF_UPDATE", "false")
+        }
     }
 
     val rootDebugKeystore = file("${rootDir}/debug.keystore")
@@ -36,6 +49,7 @@ android {
 
     buildTypes {
         debug {
+            applicationIdSuffix = ".dev"
             if (rootDebugKeystore.exists()) {
                 signingConfig = signingConfigs.getByName("debugConfig")
             }
@@ -54,9 +68,10 @@ android {
         }
     }
 
+    val isBundleTask = gradle.startParameter.taskNames.any { it.contains("bundle", ignoreCase = true) }
     splits {
         abi {
-            isEnable = true
+            isEnable = !isBundleTask
             reset()
             include("armeabi-v7a", "arm64-v8a", "x86", "x86_64")
             isUniversalApk = true
@@ -70,6 +85,11 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
+    }
+
+    androidResources {
+        noCompress += listOf("glb", "glbz")
     }
 }
 
@@ -88,6 +108,9 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.core)
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.palette.ktx)
+    implementation(libs.filament.android)
+    implementation(libs.filament.utils.android)
+    implementation(libs.gltfio.android)
     testImplementation("junit:junit:4.13.2")
     debugImplementation(libs.androidx.compose.ui.tooling)
 }

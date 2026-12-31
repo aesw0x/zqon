@@ -81,6 +81,9 @@ object ZyqonIcons {
     val Grappling: ImageVector = ZyqonCustomIcons.Grappling
     val MartialWeapons: ImageVector = ZyqonCustomIcons.MartialWeapons
     val BarcodeScanner: ImageVector = ZyqonCustomIcons.Barcode
+    val BodyMap: ImageVector = ZyqonCustomIcons.BodyMap
+    val Cube3D: ImageVector = ZyqonCustomIcons.Cube3D
+    val Share: ImageVector = ZyqonCustomIcons.Share
 
     fun iconForKey(key: String): ImageVector = when (key) {
         "barbell" -> Barbell
@@ -105,6 +108,9 @@ object ZyqonIcons {
         "accessibility_new" -> AccessibilityNew
         "sprint" -> Sprint
         "timer" -> Timer
+        "spa" -> Spa
+        "restaurant" -> Restaurant
+        "directions_walk" -> Footsteps
         else -> FitnessCenter
     }
 }

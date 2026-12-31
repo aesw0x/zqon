@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,18 +41,24 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.aeswox.frostedjelly.core.components.FrostedActivityTimelineChart
+import com.aeswox.frostedjelly.core.components.FrostedChartEntry
 import com.aeswox.frostedjelly.core.components.FrostedModalSheet
 import com.aeswox.frostedjelly.core.components.FrostedMorphingMenuItem
-import com.aeswox.frostedjelly.core.components.FrostedMorphingOverflowMenu
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
+import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.data.BodyVisualStyle
 import com.aeswox.zqon.data.ExerciseDefinition
+import com.aeswox.zqon.data.ExercisePersonalBest
+import com.aeswox.zqon.data.ExerciseSessionPoint
 import com.aeswox.zqon.data.ExerciseTrackingMode
 import com.aeswox.zqon.data.WeeklySplitDay
 import com.aeswox.zqon.data.WorkoutRoutine
+import com.aeswox.zqon.data.computeExerciseStrengthCurve
 import com.aeswox.zqon.data.formatWeight
+import kotlin.math.roundToInt
 import com.aeswox.zqon.ui.components.AthleteGender
 import com.aeswox.zqon.ui.components.AthletePose
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
@@ -59,6 +66,8 @@ import com.aeswox.zqon.ui.components.ZyqonBodyVisual
 import com.aeswox.zqon.ui.components.ZyqonCircleIconButton
 import com.aeswox.zqon.ui.components.ZyqonCompactActionPill
 import com.aeswox.zqon.ui.components.ZyqonContentMaxWidth
+import com.aeswox.zqon.ui.components.ZyqonExerciseNoteSheetContent
+import com.aeswox.zqon.ui.components.ZyqonFloatingOverflowOverlay
 import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonListRowCard
@@ -69,11 +78,14 @@ import com.aeswox.zqon.ui.components.ZyqonSectionEyebrow
 import com.aeswox.zqon.ui.components.ZyqonSheetContainer
 import com.aeswox.zqon.ui.components.ZyqonSubscreenHeader
 import com.aeswox.zqon.ui.components.isLandscapeTwoPane
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 
 private sealed interface ExerciseDetailSheet {
     data object DestinationPicker : ExerciseDetailSheet
     data object EditCustom : ExerciseDetailSheet
     data object ConfirmDelete : ExerciseDetailSheet
+    data object EditNote : ExerciseDetailSheet
 }
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -87,6 +99,11 @@ fun ExerciseDetailScreen(
     onToggleBookmark: () -> Unit,
     onAddToRoutine: () -> Unit,
     modifier: Modifier = Modifier,
+    onResetBest: (() -> Unit)? = null,
+    personalBest: ExercisePersonalBest? = null,
+    personalNote: String = "",
+    sessionHistory: List<ExerciseSessionPoint> = emptyList(),
+    onSavePersonalNote: ((String) -> Unit)? = null,
     needsDestinationPicker: Boolean = false,
     weeklyDays: List<WeeklySplitDay> = emptyList(),
     routines: List<WorkoutRoutine> = emptyList(),
@@ -112,9 +129,30 @@ fun ExerciseDetailScreen(
         mutableStateOf(ZyqonMuscleCatalog.preferredPoseForMuscles(primaryMuscles))
     }
     var activeSheet by remember { mutableStateOf<ExerciseDetailSheet?>(null) }
+    val detailHazeState = remember { HazeState() }
+    val customMenuItems = buildList {
+        if (exercise.isCustom && onUpdateCustomExercise != null) {
+            add(
+                FrostedMorphingMenuItem(
+                    label = "Edit Exercise",
+                    icon = ZyqonIcons.Edit,
+                    onClick = { activeSheet = ExerciseDetailSheet.EditCustom },
+                ),
+            )
+        }
+        if (exercise.isCustom && onDeleteCustomExercise != null) {
+            add(
+                FrostedMorphingMenuItem(
+                    label = "Delete Exercise",
+                    icon = ZyqonIcons.Delete,
+                    onClick = { activeSheet = ExerciseDetailSheet.ConfirmDelete },
+                ),
+            )
+        }
+    }
     val pbReadout = when {
         exercise.pbReps == 0 && exercise.pbWeightKg == 0.0 -> "No PR logged yet"
-        exercise.defaultTrackingMode == ExerciseTrackingMode.TimeBased -> "${exercise.pbReps}s best hold"
+        (personalBest?.trackingMode ?: exercise.defaultTrackingMode) == ExerciseTrackingMode.TimeBased -> "${exercise.pbReps}s best hold"
         exercise.pbWeightKg > 0.0 -> "${formatWeight(exercise.pbWeightKg, useMetricUnits)} × ${exercise.pbReps}"
         else -> "${exercise.pbReps} reps"
     }
@@ -125,9 +163,15 @@ fun ExerciseDetailScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("exercise_detail_screen"),
     ) {
-        ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = detailHazeState)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
 
-        BoxWithConstraints(
+            BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
@@ -151,32 +195,8 @@ fun ExerciseDetailScreen(
                                 onClick = onToggleBookmark,
                                 modifier = Modifier.testTag("exercise_bookmark_button"),
                             )
-                            val customMenuItems = buildList {
-                                if (exercise.isCustom && onUpdateCustomExercise != null) {
-                                    add(
-                                        FrostedMorphingMenuItem(
-                                            label = "Edit Exercise",
-                                            icon = ZyqonIcons.Edit,
-                                            onClick = { activeSheet = ExerciseDetailSheet.EditCustom },
-                                        ),
-                                    )
-                                }
-                                if (exercise.isCustom && onDeleteCustomExercise != null) {
-                                    add(
-                                        FrostedMorphingMenuItem(
-                                            label = "Delete Exercise",
-                                            icon = ZyqonIcons.Delete,
-                                            onClick = { activeSheet = ExerciseDetailSheet.ConfirmDelete },
-                                        ),
-                                    )
-                                }
-                            }
                             if (customMenuItems.isNotEmpty()) {
-                                FrostedMorphingOverflowMenu(
-                                    items = customMenuItems,
-                                    contentDescription = "Custom exercise options",
-                                    modifier = Modifier.testTag("exercise_custom_more_button"),
-                                )
+                                Spacer(modifier = Modifier.size(FrostedSize.minimumTouchTarget))
                             }
                         }
                     },
@@ -297,8 +317,86 @@ fun ExerciseDetailScreen(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                         }
-                        if (exercise.pbDate.isNotBlank() && exercise.pbDate != "—") {
-                            ZyqonInfoBadge(text = exercise.pbDate)
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                        ) {
+                            if (exercise.pbDate.isNotBlank() && exercise.pbDate != "—") {
+                                ZyqonInfoBadge(text = exercise.pbDate)
+                            }
+                            if (onResetBest != null && (exercise.pbReps > 0 || exercise.pbWeightKg > 0.0)) {
+                                ZyqonCompactActionPill(
+                                    label = "Reset best",
+                                    icon = ZyqonIcons.Close,
+                                    onClick = onResetBest,
+                                    modifier = Modifier.testTag("exercise_reset_best_button"),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            val strengthCurve = remember(sessionHistory, exercise.defaultTrackingMode, useMetricUnits) {
+                computeExerciseStrengthCurve(
+                    history = sessionHistory,
+                    trackingMode = exercise.defaultTrackingMode,
+                    useMetricUnits = useMetricUnits,
+                )
+            }
+
+            val strengthCurveCard: @Composable () -> Unit = {
+                val curve = strengthCurve
+                if (curve != null) {
+                    if (curve.points.size >= 2) {
+                        val chartEntries = remember(curve) {
+                            curve.points.map { pt ->
+                                FrostedChartEntry(
+                                    label = pt.label,
+                                    value = pt.value.roundToInt().toLong(),
+                                )
+                            }
+                        }
+                        FrostedActivityTimelineChart(
+                            entries = chartEntries,
+                            rangeLabel = "Last ${curve.points.size} sessions",
+                            animationKey = "${exercise.id}_${curve.points.size}_$useMetricUnits",
+                            title = curve.metricTitle,
+                            unitLabel = curve.unitLabel,
+                            showValues = true,
+                            chartHeight = 176.dp,
+                            trailingBadge = curve.deltaLabel?.let { delta ->
+                                { ZyqonInfoBadge(text = delta, highlighted = delta.startsWith("+")) }
+                            },
+                            modifier = Modifier.testTag("exercise_strength_curve_card"),
+                        )
+                    } else {
+                        FrostedQuietCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("exercise_strength_curve_empty_card"),
+                            contentPadding = PaddingValues(FrostedSpacing.pageGutter),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xxs)) {
+                                Text(
+                                    text = curve.metricTitle,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = curve.latestDisplay,
+                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Log this exercise on another day to chart your strength progression.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     }
                 }
@@ -342,6 +440,53 @@ fun ExerciseDetailScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            val noteCard: @Composable () -> Unit = {
+                if (onSavePersonalNote != null) {
+                    FrostedQuietCard(
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(FrostedSpacing.pageGutter),
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.sm)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Personal note",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                ZyqonCompactActionPill(
+                                    label = if (personalNote.isBlank()) "Add note" else "Edit note",
+                                    icon = ZyqonIcons.Edit,
+                                    onClick = { activeSheet = ExerciseDetailSheet.EditNote },
+                                    modifier = Modifier.testTag("exercise_edit_note_button"),
+                                )
+                            }
+                            Text(
+                                text = if (personalNote.isNotBlank()) {
+                                    personalNote
+                                } else {
+                                    "Save seat height, grip width, or setup cues to see them during workouts."
+                                },
+                                style = if (personalNote.isNotBlank()) {
+                                    MaterialTheme.typography.bodyMedium
+                                } else {
+                                    MaterialTheme.typography.bodySmall
+                                },
+                                color = if (personalNote.isNotBlank()) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                            )
                         }
                     }
                 }
@@ -414,7 +559,11 @@ fun ExerciseDetailScreen(
                             ) {
                                 item(key = "exercise_tags") { tagsSection() }
                                 item(key = "exercise_pb_card") { pbCard() }
+                                if (strengthCurve != null) {
+                                    item(key = "exercise_strength_curve") { strengthCurveCard() }
+                                }
                                 item(key = "exercise_cues_card") { cuesCard() }
+                                item(key = "exercise_note_card") { noteCard() }
                             }
                             Box(
                                 modifier = Modifier
@@ -490,6 +639,19 @@ fun ExerciseDetailScreen(
                             }
                         }
 
+                        if (strengthCurve != null) {
+                            item(key = "exercise_strength_curve") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = ZyqonContentMaxWidth)
+                                        .padding(horizontal = FrostedSpacing.pageGutter),
+                                ) {
+                                    strengthCurveCard()
+                                }
+                            }
+                        }
+
                         item(key = "exercise_cues_card") {
                             Box(
                                 modifier = Modifier
@@ -498,6 +660,17 @@ fun ExerciseDetailScreen(
                                     .padding(horizontal = FrostedSpacing.pageGutter),
                             ) {
                                 cuesCard()
+                            }
+                        }
+
+                        item(key = "exercise_note_card") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = ZyqonContentMaxWidth)
+                                    .padding(horizontal = FrostedSpacing.pageGutter),
+                            ) {
+                                noteCard()
                             }
                         }
                     }
@@ -517,6 +690,18 @@ fun ExerciseDetailScreen(
                     }
                 }
             }
+        }
+        }
+
+        if (customMenuItems.isNotEmpty()) {
+            ZyqonFloatingOverflowOverlay(
+                items = customMenuItems,
+                hazeState = detailHazeState,
+                topPadding = FrostedSpacing.sm,
+                maxWidth = Dp.Unspecified,
+                contentDescription = "Custom exercise options",
+                testTag = "exercise_custom_more_button",
+            )
         }
     }
 
@@ -604,6 +789,19 @@ fun ExerciseDetailScreen(
                     modifier = Modifier.testTag("confirm_delete_custom_exercise"),
                 )
             }
+
+            ExerciseDetailSheet.EditNote -> ZyqonExerciseNoteSheetContent(
+                exerciseName = exercise.name,
+                initialNote = personalNote,
+                onSave = { updated ->
+                    onSavePersonalNote?.invoke(updated)
+                    activeSheet = null
+                },
+                onClear = {
+                    onSavePersonalNote?.invoke("")
+                    activeSheet = null
+                },
+            )
         }
     }
 }

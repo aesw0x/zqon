@@ -60,6 +60,68 @@ enum class OnboardingGoal(val label: String) {
     GeneralFitness("General Fitness"),
 }
 
+enum class PriorityMuscleGroup(
+    val label: String,
+    val targetId: String,
+    val muscleKeywords: Set<String>,
+    val antagonistTargetId: String?,
+) {
+    Chest(
+        label = "Chest",
+        targetId = "chest",
+        muscleKeywords = setOf("chest", "upper chest", "lower chest", "pectorals"),
+        antagonistTargetId = "back",
+    ),
+    Back(
+        label = "Back",
+        targetId = "back",
+        muscleKeywords = setOf("back", "lats", "middle back", "upper back", "traps"),
+        antagonistTargetId = "chest",
+    ),
+    Shoulders(
+        label = "Shoulders",
+        targetId = "shoulders",
+        muscleKeywords = setOf("shoulders", "front delts", "side delts", "rear delts", "deltoids"),
+        antagonistTargetId = "back",
+    ),
+    Biceps(
+        label = "Biceps",
+        targetId = "arms",
+        muscleKeywords = setOf("biceps", "forearms"),
+        antagonistTargetId = "arms",
+    ),
+    Triceps(
+        label = "Triceps",
+        targetId = "arms",
+        muscleKeywords = setOf("triceps"),
+        antagonistTargetId = "arms",
+    ),
+    Quads(
+        label = "Quads",
+        targetId = "legs_glutes",
+        muscleKeywords = setOf("quadriceps", "quads"),
+        antagonistTargetId = "legs_glutes",
+    ),
+    GlutesAndHamstrings(
+        label = "Glutes & Hamstrings",
+        targetId = "legs_glutes",
+        muscleKeywords = setOf("glutes", "hamstrings", "abductors", "adductors"),
+        antagonistTargetId = "legs_glutes",
+    ),
+    Calves(
+        label = "Calves",
+        targetId = "legs_glutes",
+        muscleKeywords = setOf("calves"),
+        antagonistTargetId = null,
+    ),
+    Core(
+        label = "Core",
+        targetId = "core",
+        muscleKeywords = setOf("abdominals", "abs", "core", "obliques", "lower back"),
+        antagonistTargetId = null,
+    ),
+}
+
 enum class GymAccessMode(val label: String, val subtitle: String) {
     FullGym("Full Gym", "Barbells, cables, machines & dumbbells"),
     HomeGear("Home / Own Gear", "Pick or type the equipment you have"),
@@ -243,6 +305,11 @@ data class ActiveWorkoutDraft(
     val setsRestActive: Boolean = false,
     val setsRestRemainingSec: Int = 0,
     val savedAtEpochMs: Long = 0L,
+    val completedWarmUpsByExercise: Map<String, Set<Int>> = emptyMap(),
+    val deloadApplied: Boolean = false,
+    val deloadDismissed: Boolean = false,
+    val completedTimedRoundsByExercise: Map<String, Int> = emptyMap(),
+    val bestTimedWorkSecByExercise: Map<String, Int> = emptyMap(),
 )
 
 @Immutable
@@ -258,6 +325,7 @@ data class PlannedExercise(
     val workSeconds: Int = 45,
     val restSeconds: Int = 60,
     val iconKey: String = "fitness_center",
+    val supersetGroupId: String? = null,
 ) {
     fun formattedDetail(useMetricUnits: Boolean): String = when (trackingMode) {
         ExerciseTrackingMode.SetsReps -> {
@@ -323,6 +391,8 @@ data class WeeklyPlanPreset(
     fun matchesSplit(split: List<WeeklySplitDay>): Boolean {
         if (days.size != split.size) return false
         return days.zip(split).all { (a, b) ->
+            val labelsA = computeSupersetLabels(a.exercises)
+            val labelsB = computeSupersetLabels(b.exercises)
             a.key == b.key &&
                 a.title == b.title &&
                 a.isRecoveryOrRest == b.isRecoveryOrRest &&
@@ -335,7 +405,8 @@ data class WeeklyPlanPreset(
                         ea.weightKg == eb.weightKg &&
                         ea.rounds == eb.rounds &&
                         ea.workSeconds == eb.workSeconds &&
-                        ea.restSeconds == eb.restSeconds
+                        ea.restSeconds == eb.restSeconds &&
+                        labelsA[ea.id] == labelsB[eb.id]
                 }
         }
     }
@@ -346,7 +417,121 @@ data class ExercisePersonalBest(
     val weightKg: Double,
     val reps: Int,
     val dateLabel: String,
+    val trackingMode: ExerciseTrackingMode = ExerciseTrackingMode.SetsReps,
 )
+
+@Immutable
+data class ExerciseLastSession(
+    val weightKg: Double,
+    val repsOrSeconds: Int,
+    val setsCompleted: Int,
+    val targetSets: Int,
+    val targetReps: Int,
+    val dateIso: String,
+    val allSetsMetTarget: Boolean = true,
+)
+
+@Immutable
+data class ExerciseSessionPoint(
+    val dateIso: String,
+    val weightKg: Double,
+    val repsOrSeconds: Int,
+    val trackingMode: ExerciseTrackingMode = ExerciseTrackingMode.SetsReps,
+)
+
+@Immutable
+data class ProgressiveOverloadSuggestion(
+    val lastSummary: String,
+    val targetSummary: String,
+    val suggestedWeightKg: Double,
+    val suggestedReps: Int,
+    val isWeightIncrease: Boolean,
+)
+
+fun computeProgressiveOverload(
+    last: ExerciseLastSession?,
+    pb: ExercisePersonalBest?,
+    planned: PlannedExercise,
+    weightStepKg: Double,
+    useMetricUnits: Boolean,
+    trainingFocus: TrainingFocus = TrainingFocus.BuildStrength,
+    onboardingGoals: Set<OnboardingGoal> = emptySet(),
+    experienceLevel: ExperienceLevel = ExperienceLevel.Intermediate,
+): ProgressiveOverloadSuggestion? {
+    if (planned.trackingMode != ExerciseTrackingMode.SetsReps) return null
+    if (last == null) return null
+
+    fun fmt(weightKg: Double, reps: Int): String {
+        val w = if (weightKg > 0.0) formatWeight(weightKg, useMetricUnits) else "BW"
+        return "$w × $reps"
+    }
+
+    val stepKg = if (useMetricUnits) {
+        weightStepKg.coerceIn(0.5, 10.0)
+    } else {
+        5.0 / 2.2046226
+    }
+    val targetSets = last.targetSets.coerceAtLeast(1)
+    val targetReps = last.targetReps.coerceAtLeast(1)
+    val hitAllSets = last.allSetsMetTarget && last.setsCompleted >= targetSets && last.repsOrSeconds >= targetReps
+
+    val pureStrength = OnboardingGoal.BuildStrength in onboardingGoals &&
+        OnboardingGoal.BuildMuscle !in onboardingGoals &&
+        OnboardingGoal.Endurance !in onboardingGoals
+    val pureEndurance = (OnboardingGoal.Endurance in onboardingGoals &&
+        OnboardingGoal.BuildStrength !in onboardingGoals &&
+        OnboardingGoal.BuildMuscle !in onboardingGoals) ||
+        (onboardingGoals.isEmpty() && trainingFocus == TrainingFocus.ConditioningHiit)
+
+    val bumpRepThreshold = when {
+        pureStrength -> targetReps.coerceAtLeast(6)
+        pureEndurance -> (targetReps + 3).coerceAtLeast(15)
+        experienceLevel == ExperienceLevel.Beginner -> (targetReps + 1).coerceAtLeast(10)
+        else -> (targetReps + 2).coerceAtLeast(12)
+    }
+    val bumpResetReps = when {
+        pureStrength -> (targetReps - 2).coerceIn(5, 8)
+        pureEndurance -> (targetReps - 2).coerceIn(12, 18)
+        experienceLevel == ExperienceLevel.Beginner -> (targetReps - 2).coerceIn(6, 12)
+        else -> (targetReps - 2).coerceIn(6, 15)
+    }
+
+    val readyForWeightBump = hitAllSets && last.weightKg > 0.0 && last.repsOrSeconds >= bumpRepThreshold
+
+    val nextWeight: Double
+    val nextReps: Int
+    val targetSummary: String
+    val isWeightIncrease: Boolean
+
+    when {
+        readyForWeightBump -> {
+            nextWeight = ((last.weightKg + stepKg) * 10.0).roundToInt() / 10.0
+            nextReps = bumpResetReps
+            targetSummary = "Bump to ${fmt(nextWeight, nextReps)}"
+            isWeightIncrease = true
+        }
+        hitAllSets -> {
+            nextWeight = last.weightKg
+            nextReps = (last.repsOrSeconds + 1).coerceAtMost(200)
+            targetSummary = "Aim for ${fmt(nextWeight, nextReps)}"
+            isWeightIncrease = false
+        }
+        else -> {
+            nextWeight = last.weightKg
+            nextReps = last.repsOrSeconds.coerceAtLeast(planned.reps).coerceAtMost(200)
+            targetSummary = "Match ${fmt(nextWeight, nextReps)}"
+            isWeightIncrease = false
+        }
+    }
+
+    return ProgressiveOverloadSuggestion(
+        lastSummary = "Last: ${fmt(last.weightKg, last.repsOrSeconds)}",
+        targetSummary = targetSummary,
+        suggestedWeightKg = nextWeight,
+        suggestedReps = nextReps,
+        isWeightIncrease = isWeightIncrease,
+    )
+}
 
 @Immutable
 data class LoggedExercisePerformance(
@@ -354,6 +539,10 @@ data class LoggedExercisePerformance(
     val maxWeightKg: Double,
     val maxRepsOrSeconds: Int,
     val trackingMode: ExerciseTrackingMode,
+    val completedSets: Int = 0,
+    val targetSets: Int = 0,
+    val targetReps: Int = 0,
+    val allSetsMetTarget: Boolean = true,
 )
 
 @Immutable
@@ -463,6 +652,62 @@ data class LoggedFoodEntry(
 )
 
 @Immutable
+data class SavedMealItem(
+    val name: String,
+    val servings: Double,
+    val servingLabel: String,
+    val gramsLogged: Int? = null,
+    val calories: Int,
+    val proteinG: Int,
+    val carbsG: Int,
+    val fatG: Int,
+)
+
+@Immutable
+data class SavedMealCombo(
+    val id: String,
+    val name: String,
+    val defaultMealType: MealType = MealType.Breakfast,
+    val items: List<SavedMealItem>,
+) {
+    val totalCalories: Int get() = items.sumOf { it.calories }
+    val totalProteinG: Int get() = items.sumOf { it.proteinG }
+    val totalCarbsG: Int get() = items.sumOf { it.carbsG }
+    val totalFatG: Int get() = items.sumOf { it.fatG }
+}
+
+fun LoggedFoodEntry.toSavedMealItem(): SavedMealItem = SavedMealItem(
+    name = name,
+    servings = servings,
+    servingLabel = servingLabel,
+    gramsLogged = gramsLogged,
+    calories = calories,
+    proteinG = proteinG,
+    carbsG = carbsG,
+    fatG = fatG,
+)
+
+fun buildSavedMealEntries(
+    combo: SavedMealCombo,
+    mealType: MealType = combo.defaultMealType,
+    dateIso: String = LocalDate.now().toString(),
+): List<LoggedFoodEntry> = combo.items.map { item ->
+    LoggedFoodEntry(
+        id = "food_${java.util.UUID.randomUUID()}",
+        dateIso = dateIso,
+        mealType = mealType,
+        name = item.name,
+        servings = item.servings.coerceAtLeast(0.05),
+        servingLabel = item.servingLabel,
+        gramsLogged = item.gramsLogged,
+        calories = item.calories.coerceAtLeast(0),
+        proteinG = item.proteinG.coerceAtLeast(0),
+        carbsG = item.carbsG.coerceAtLeast(0),
+        fatG = item.fatG.coerceAtLeast(0),
+    )
+}
+
+@Immutable
 data class FoodState(
     val calorieGoal: Int,
     val proteinGoalG: Int,
@@ -470,6 +715,7 @@ data class FoodState(
     val fatGoalG: Int,
     val entries: List<LoggedFoodEntry>,
     val catalog: List<FoodCatalogItem>,
+    val savedMeals: List<SavedMealCombo> = emptyList(),
     val currentDateIso: String = LocalDate.now().toString(),
 ) {
     fun entriesForDate(dateIso: String = currentDateIso): List<LoggedFoodEntry> =
@@ -587,6 +833,25 @@ data class WeightLogEntry(
 )
 
 @Immutable
+data class BodyMeasurementEntry(
+    val dateIso: String,
+    val waistCm: Double? = null,
+    val chestCm: Double? = null,
+    val armsCm: Double? = null,
+    val thighsCm: Double? = null,
+    val hipsCm: Double? = null,
+) {
+    val hasAnyValue: Boolean
+        get() = waistCm != null || chestCm != null || armsCm != null || thighsCm != null || hipsCm != null
+}
+
+fun formatBodyMeasurement(cm: Double, useMetricUnits: Boolean): String {
+    val display = if (useMetricUnits) cm else cm / 2.54
+    val formatted = "%.1f".format(Locale.US, display).trimEnd('0').trimEnd('.')
+    return "$formatted ${if (useMetricUnits) "cm" else "in"}"
+}
+
+@Immutable
 data class MeditationState(
     val streakDays: Int,
     val totalSessionsLogged: Int,
@@ -627,14 +892,19 @@ data class UserPreferencesState(
     val healthConnectReadEnabled: Boolean = true,
     val healthConnectWriteEnabled: Boolean = true,
     val lastHealthConnectSyncLabel: String? = null,
+    val lastCalorieCheckInDateIso: String? = null,
+    val dismissedGoalNudges: Map<String, String> = emptyMap(),
+    val lastNudgeDismissedDateIso: String? = null,
     val workoutReminders: Boolean = true,
     val weeklySummaryNotifications: Boolean = true,
     val reminderHour: Int = 18,
     val reminderMinute: Int = 0,
-    val hydrationReminders: Boolean = false,
-    val hydrationIntervalHours: Int = 2,
+    val mealReminders: Boolean = true,
+    val hydrationReminders: Boolean = true,
+    val hydrationIntervalHours: Int = 3,
     val weeklyGoal: Int = 4,
     val hasCompletedOnboarding: Boolean = false,
+    val hasSeenPermissionsPrompt: Boolean = false,
     val trainingFocus: TrainingFocus = TrainingFocus.BuildStrength,
     val trainingPhase: TrainingPhase = TrainingPhase.Maintain,
     val athleteGender: AthleteGender = AthleteGender.Male,
@@ -643,7 +913,9 @@ data class UserPreferencesState(
     val gymAccessMode: GymAccessMode = GymAccessMode.FullGym,
     val ownedEquipment: Set<String> = emptySet(),
     val selectedMartialArts: Set<MartialArtStyle> = emptySet(),
+    val priorityMuscles: Set<PriorityMuscleGroup> = emptySet(),
     val goalPace: GoalPace = GoalPace.Steady,
+    val trainingDayFueling: Boolean = false,
 )
 
 @Immutable
@@ -664,6 +936,9 @@ data class ZyqonAppState(
     val routines: List<WorkoutRoutine>,
     val exerciseLibrary: List<ExerciseDefinition>,
     val exercisePbs: Map<String, ExercisePersonalBest> = emptyMap(),
+    val lastExerciseSessions: Map<String, ExerciseLastSession> = emptyMap(),
+    val exerciseNotes: Map<String, String> = emptyMap(),
+    val exerciseHistory: Map<String, List<ExerciseSessionPoint>> = emptyMap(),
     val weeklySplit: List<WeeklySplitDay>,
     val weeklyPresets: List<WeeklyPlanPreset> = emptyList(),
     val activeWeeklyPresetId: String? = null,
@@ -674,6 +949,7 @@ data class ZyqonAppState(
     val hydration: HydrationState,
     val steps: StepsState = StepsState(),
     val weightHistory: List<WeightLogEntry> = emptyList(),
+    val bodyMeasurements: List<BodyMeasurementEntry> = emptyList(),
     val meditation: MeditationState,
     val cardioFitness: CardioFitnessSnapshot = CardioFitnessSnapshot(),
     val preferences: UserPreferencesState,
@@ -827,12 +1103,17 @@ data class ZyqonAppState(
         val ratioByTarget = muscleTargets.associate { target ->
             target.id to (target.completedSets.toFloat() / target.targetSets.coerceAtLeast(1))
         }
+        val priorityTargetIds = preferences.priorityMuscles.map { it.targetId }.toSet()
         return routines.minByOrNull { routine ->
             val matchedRatios = routine.muscles.mapNotNull { muscle ->
                 val targetId = targetIdForMuscleName(muscle)
                 targetId?.let { ratioByTarget[it] }
             }
-            matchedRatios.minOrNull() ?: 1f
+            val baseRatio = matchedRatios.minOrNull() ?: 1f
+            val hitsPriority = priorityTargetIds.isNotEmpty() && routine.muscles.any { muscle ->
+                targetIdForMuscleName(muscle) in priorityTargetIds
+            }
+            if (hitsPriority) baseRatio - 0.15f else baseRatio
         } ?: routines.first()
     }
 

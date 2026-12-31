@@ -15,6 +15,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -65,6 +66,7 @@ import com.aeswox.zqon.data.CompletedWorkoutLog
 import com.aeswox.zqon.data.ExerciseDefinition
 import com.aeswox.zqon.data.MuscleTargetProgress
 import com.aeswox.zqon.data.WeeklySplitDay
+import com.aeswox.zqon.data.computeMuscleRecovery
 import com.aeswox.zqon.ui.components.AthleteGender
 import com.aeswox.zqon.ui.components.AthletePose
 import com.aeswox.zqon.ui.components.MuscleVolumeGroup
@@ -74,6 +76,11 @@ import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonMuscleCallout
 import com.aeswox.zqon.ui.components.ZyqonMuscleCatalog
 import com.aeswox.zqon.ui.motion.ZyqonMotion
+
+enum class HeroMapMode {
+    Volume,
+    Recovery,
+}
 
 @Composable
 fun HeroMuscleMapSection(
@@ -92,10 +99,17 @@ fun HeroMuscleMapSection(
     onOpenWeeklyPlanner: () -> Unit,
     onPlanBoundsChanged: (Rect) -> Unit,
     modifier: Modifier = Modifier,
+    history: List<CompletedWorkoutLog> = thisWeekLogs,
+    mapMode: HeroMapMode = HeroMapMode.Volume,
+    onToggleMapMode: () -> Unit = {},
+    onSelectMuscleGroup: (MuscleVolumeGroup) -> Unit = {},
     figureHeight: Dp = 290.dp,
     muscleMapHeight: Dp = 368.dp,
+    ageYears: Int = 26,
+    sleepScore: Int? = null,
+    proteinAdherenceRatio: Float? = null,
 ) {
-    val activations = remember(thisWeekLogs, weeklySplit, muscleTargets) {
+    val volumeActivations = remember(thisWeekLogs, weeklySplit, muscleTargets) {
         ZyqonMuscleCatalog.weeklyPlanActivations(
             thisWeekLogs = thisWeekLogs,
             weeklySplit = weeklySplit,
@@ -110,11 +124,32 @@ fun HeroMuscleMapSection(
             exerciseLookup = exerciseLookup,
         )
     }
+    val recoverySnapshot = remember(history, ageYears, sleepScore, proteinAdherenceRatio) {
+        computeMuscleRecovery(
+            history = history,
+            exerciseLookup = exerciseLookup,
+            ageYears = ageYears,
+            sleepScore = sleepScore,
+            proteinAdherenceRatio = proteinAdherenceRatio,
+        )
+    }
+    val activations = if (mapMode == HeroMapMode.Recovery) {
+        recoverySnapshot.fatigueByMuscleId
+    } else {
+        volumeActivations
+    }
     fun groupDetail(group: MuscleVolumeGroup): Pair<String, Boolean> {
-        val progress = groupProgress[group]
-        val label = progress?.displayLabel ?: "—"
-        val isSecondary = (progress?.workedSets ?: 0) == 0
-        return label to isSecondary
+        return if (mapMode == HeroMapMode.Recovery) {
+            val rec = recoverySnapshot.groupRecovery[group]
+            val pct = rec?.recoveryPercent ?: 100
+            val label = if (pct >= 100) "Fresh" else "$pct%"
+            label to (pct >= 85)
+        } else {
+            val progress = groupProgress[group]
+            val label = progress?.displayLabel ?: "—"
+            val isSecondary = (progress?.workedSets ?: 0) == 0
+            label to isSecondary
+        }
     }
 
     val callouts = if (visualStyle == BodyVisualStyle.MuscleMap) {
@@ -132,6 +167,7 @@ fun HeroMuscleMapSection(
                     anchorXOffsetDp = (-54).dp,
                     anchorYFraction = 0.21f,
                     isSecondary = armsSecondary,
+                    onClick = { onSelectMuscleGroup(MuscleVolumeGroup.ShouldersAndArms) },
                 ),
                 ZyqonMuscleCallout(
                     muscle = MuscleVolumeGroup.Chest.shortLabel,
@@ -141,6 +177,7 @@ fun HeroMuscleMapSection(
                     anchorXOffsetDp = 20.dp,
                     anchorYFraction = 0.23f,
                     isSecondary = chestSecondary,
+                    onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Chest) },
                 ),
                 ZyqonMuscleCallout(
                     muscle = MuscleVolumeGroup.Core.shortLabel,
@@ -150,6 +187,7 @@ fun HeroMuscleMapSection(
                     anchorXOffsetDp = (-16).dp,
                     anchorYFraction = 0.40f,
                     isSecondary = coreSecondary,
+                    onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Core) },
                 ),
                 ZyqonMuscleCallout(
                     muscle = MuscleVolumeGroup.Legs.shortLabel,
@@ -159,6 +197,7 @@ fun HeroMuscleMapSection(
                     anchorXOffsetDp = 24.dp,
                     anchorYFraction = 0.61f,
                     isSecondary = legsSecondary,
+                    onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Legs) },
                 ),
             )
         } else {
@@ -174,6 +213,7 @@ fun HeroMuscleMapSection(
                     anchorXOffsetDp = (-22).dp,
                     anchorYFraction = 0.27f,
                     isSecondary = backSecondary,
+                    onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Back) },
                 ),
                 ZyqonMuscleCallout(
                     muscle = MuscleVolumeGroup.ShouldersAndArms.shortLabel,
@@ -183,6 +223,7 @@ fun HeroMuscleMapSection(
                     anchorXOffsetDp = 54.dp,
                     anchorYFraction = 0.22f,
                     isSecondary = armsSecondary,
+                    onClick = { onSelectMuscleGroup(MuscleVolumeGroup.ShouldersAndArms) },
                 ),
                 ZyqonMuscleCallout(
                     muscle = MuscleVolumeGroup.Legs.shortLabel,
@@ -192,6 +233,7 @@ fun HeroMuscleMapSection(
                     anchorXOffsetDp = (-22).dp,
                     anchorYFraction = 0.61f,
                     isSecondary = legsSecondary,
+                    onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Legs) },
                 ),
             )
         }
@@ -209,6 +251,7 @@ fun HeroMuscleMapSection(
                 anchorXOffsetDp = (-54).dp,
                 anchorYFraction = 0.34f,
                 isSecondary = armsSecondary,
+                onClick = { onSelectMuscleGroup(MuscleVolumeGroup.ShouldersAndArms) },
             ),
             ZyqonMuscleCallout(
                 muscle = MuscleVolumeGroup.Chest.shortLabel,
@@ -218,6 +261,7 @@ fun HeroMuscleMapSection(
                 anchorXOffsetDp = 24.dp,
                 anchorYFraction = 0.39f,
                 isSecondary = chestSecondary,
+                onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Chest) },
             ),
             ZyqonMuscleCallout(
                 muscle = MuscleVolumeGroup.Core.shortLabel,
@@ -227,6 +271,7 @@ fun HeroMuscleMapSection(
                 anchorXOffsetDp = (-18).dp,
                 anchorYFraction = 0.64f,
                 isSecondary = coreSecondary,
+                onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Core) },
             ),
             ZyqonMuscleCallout(
                 muscle = MuscleVolumeGroup.Legs.shortLabel,
@@ -236,6 +281,7 @@ fun HeroMuscleMapSection(
                 anchorXOffsetDp = 24.dp,
                 anchorYFraction = 0.80f,
                 isSecondary = legsSecondary,
+                onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Legs) },
             ),
         )
     } else {
@@ -251,6 +297,7 @@ fun HeroMuscleMapSection(
                 anchorXOffsetDp = (-24).dp,
                 anchorYFraction = 0.40f,
                 isSecondary = backSecondary,
+                onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Back) },
             ),
             ZyqonMuscleCallout(
                 muscle = MuscleVolumeGroup.ShouldersAndArms.shortLabel,
@@ -260,6 +307,7 @@ fun HeroMuscleMapSection(
                 anchorXOffsetDp = 54.dp,
                 anchorYFraction = 0.34f,
                 isSecondary = armsSecondary,
+                onClick = { onSelectMuscleGroup(MuscleVolumeGroup.ShouldersAndArms) },
             ),
             ZyqonMuscleCallout(
                 muscle = MuscleVolumeGroup.Legs.shortLabel,
@@ -269,14 +317,16 @@ fun HeroMuscleMapSection(
                 anchorXOffsetDp = (-22).dp,
                 anchorYFraction = 0.80f,
                 isSecondary = legsSecondary,
+                onClick = { onSelectMuscleGroup(MuscleVolumeGroup.Legs) },
             ),
         )
     }
 
+    val modeLabel = if (mapMode == HeroMapMode.Recovery) "recovery status" else "weekly muscle plan"
     val accessibleSummary = if (pose == AthletePose.Front) {
-        "Front weekly muscle plan: Shoulders and Arms ${groupDetail(MuscleVolumeGroup.ShouldersAndArms).first}, Chest ${groupDetail(MuscleVolumeGroup.Chest).first}, Core ${groupDetail(MuscleVolumeGroup.Core).first}, Legs ${groupDetail(MuscleVolumeGroup.Legs).first}"
+        "Front $modeLabel: Shoulders and Arms ${groupDetail(MuscleVolumeGroup.ShouldersAndArms).first}, Chest ${groupDetail(MuscleVolumeGroup.Chest).first}, Core ${groupDetail(MuscleVolumeGroup.Core).first}, Legs ${groupDetail(MuscleVolumeGroup.Legs).first}"
     } else {
-        "Back weekly muscle plan: Back ${groupDetail(MuscleVolumeGroup.Back).first}, Shoulders and Arms ${groupDetail(MuscleVolumeGroup.ShouldersAndArms).first}, Legs ${groupDetail(MuscleVolumeGroup.Legs).first}"
+        "Back $modeLabel: Back ${groupDetail(MuscleVolumeGroup.Back).first}, Shoulders and Arms ${groupDetail(MuscleVolumeGroup.ShouldersAndArms).first}, Legs ${groupDetail(MuscleVolumeGroup.Legs).first}"
     }
     val reducedMotion = rememberFrostedReducedMotion()
 
@@ -309,10 +359,19 @@ fun HeroMuscleMapSection(
                 .align(Alignment.BottomEnd)
                 .padding(bottom = FrostedSpacing.xxs),
         ) {
-            HeroPoseToggleButton(
-                pose = pose,
-                onClick = onTogglePose,
-            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xxs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HeroMapModeToggleButton(
+                    mode = mapMode,
+                    onClick = onToggleMapMode,
+                )
+                HeroPoseToggleButton(
+                    pose = pose,
+                    onClick = onTogglePose,
+                )
+            }
         }
 
         HeroTodayPlanControl(
@@ -578,6 +637,58 @@ private fun HeroPoseToggleButton(
                 modifier = Modifier
                     .size(21.dp)
                     .graphicsLayer { rotationZ = iconRotation },
+            )
+        }
+    }
+}
+
+@Composable
+private fun HeroMapModeToggleButton(
+    mode: HeroMapMode,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val label = if (mode == HeroMapMode.Recovery) "Recovery" else "Volume"
+    val nextMode = if (mode == HeroMapMode.Recovery) "volume" else "recovery"
+    val bgColor = if (mode == HeroMapMode.Recovery) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+    }
+    val textColor = if (mode == HeroMapMode.Recovery) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minWidth = FrostedSize.minimumTouchTarget, minHeight = FrostedSize.minimumTouchTarget)
+            .jellyClick(
+                scaleDownTo = ZyqonMotion.PressScaleCircle,
+                role = Role.Button,
+                haptic = FrostedHapticType.Selection,
+                onClick = onClick,
+            )
+            .semantics {
+                contentDescription = "Switch muscle map to $nextMode view"
+                stateDescription = "$label mode"
+            }
+            .testTag("hero_map_mode_toggle"),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(bgColor, CircleShape)
+                .padding(horizontal = FrostedSpacing.sm, vertical = 6.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = textColor,
+                maxLines = 1,
             )
         }
     }

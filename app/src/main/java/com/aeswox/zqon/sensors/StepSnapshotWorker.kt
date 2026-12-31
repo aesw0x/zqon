@@ -14,9 +14,11 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.aeswox.zqon.data.ZyqonAppStore
+import com.aeswox.zqon.widget.ZyqonHomeWidgetProvider
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.resume
 import kotlin.math.roundToInt
 
@@ -46,6 +48,7 @@ class StepSnapshotWorker(
         val rawSteps = readSingleSensorValue(manager, sensor)
         if (rawSteps != null && rawSteps >= 0) {
             ZyqonAppStore.applyBackgroundSensorSteps(prefs, rawSteps)
+            ZyqonHomeWidgetProvider.requestUpdate(applicationContext)
         }
         return Result.success()
     }
@@ -55,26 +58,28 @@ class StepSnapshotWorker(
         sensor: Sensor,
     ): Int? = withTimeoutOrNull(4000L) {
         suspendCancellableCoroutine { cont ->
-            var listener: SensorEventListener? = null
+            val finished = AtomicBoolean(false)
+            lateinit var listener: SensorEventListener
             listener = object : SensorEventListener {
                 override fun onSensorChanged(event: SensorEvent?) {
                     val raw = event?.values?.firstOrNull()?.roundToInt() ?: return
-                    listener?.let { manager.unregisterListener(it) }
-                    listener = null
-                    if (cont.isActive) {
-                        cont.resume(raw)
+                    if (finished.compareAndSet(false, true)) {
+                        manager.unregisterListener(listener)
+                        if (cont.isActive) {
+                            cont.resume(raw)
+                        }
                     }
                 }
 
                 override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
             }
             cont.invokeOnCancellation {
-                listener?.let { manager.unregisterListener(it) }
-                listener = null
+                if (finished.compareAndSet(false, true)) {
+                    manager.unregisterListener(listener)
+                }
             }
             val registered = manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL)
-            if (!registered) {
-                listener = null
+            if (!registered && finished.compareAndSet(false, true)) {
                 if (cont.isActive) cont.resume(null)
             }
         }

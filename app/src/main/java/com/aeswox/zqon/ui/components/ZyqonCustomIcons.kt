@@ -2879,4 +2879,140 @@ object ZyqonCustomIcons {
             }.build()
             return _Workouts!!
         }
+
+    private var _BodyMap: ImageVector? = null
+    val BodyMap: ImageVector
+        get() {
+            if (_BodyMap != null) return _BodyMap!!
+            _BodyMap = ImageVector.Builder(
+                name = "ZyqonBodyMap",
+                defaultWidth = 24.dp,
+                defaultHeight = 24.dp,
+                viewportWidth = 24f,
+                viewportHeight = 24f
+            ).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12.0f, 2.8f)
+                arcTo(2.2f, 2.2f, 0.0f, isMoreThanHalf = true, isPositiveArc = true, x1 = 11.99f, y1 = 2.8f)
+                close()
+            }
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5.4f, 13.6f)
+                curveTo(5.4f, 11.0f, 7.6f, 9.6f, 10.2f, 9.6f)
+                lineTo(13.8f, 9.6f)
+                curveTo(16.4f, 9.6f, 18.6f, 11.0f, 18.6f, 13.6f)
+            }
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(8.4f, 13.2f)
+                lineTo(8.4f, 20.6f)
+                moveTo(15.6f, 13.2f)
+                lineTo(15.6f, 20.6f)
+                moveTo(12.0f, 16.4f)
+                lineTo(12.0f, 20.6f)
+            }
+            }.build()
+            return _BodyMap!!
+        }
+
+    private var _Cube3D: ImageVector? = null
+    val Cube3D: ImageVector
+        get() {
+            if (_Cube3D != null) return _Cube3D!!
+            _Cube3D = ImageVector.Builder(
+                name = "ZyqonCube3D",
+                defaultWidth = 24.dp,
+                defaultHeight = 24.dp,
+                viewportWidth = 24f,
+                viewportHeight = 24f
+            ).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(10.6f, 4.0f)
+                quadTo(12.0f, 3.2f, 13.4f, 4.0f)
+                lineTo(18.4f, 6.9f)
+                quadTo(19.8f, 7.7f, 19.8f, 9.3f)
+                lineTo(19.8f, 14.7f)
+                quadTo(19.8f, 16.3f, 18.4f, 17.1f)
+                lineTo(13.4f, 20.0f)
+                quadTo(12.0f, 20.8f, 10.6f, 20.0f)
+                lineTo(5.6f, 17.1f)
+                quadTo(4.2f, 16.3f, 4.2f, 14.7f)
+                lineTo(4.2f, 9.3f)
+                quadTo(4.2f, 7.7f, 5.6f, 6.9f)
+                close()
+            }
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4.6f, 7.8f)
+                lineTo(12.0f, 12.0f)
+                lineTo(19.4f, 7.8f)
+                moveTo(12.0f, 12.0f)
+                lineTo(12.0f, 20.4f)
+            }
+            }.build()
+            return _Cube3D!!
+        }
+
+    private var _Share: ImageVector? = null
+    val Share: ImageVector
+        get() {
+            if (_Share != null) return _Share!!
+            _Share = ImageVector.Builder(
+                name = "ZyqonShare",
+                defaultWidth = 24.dp,
+                defaultHeight = 24.dp,
+                viewportWidth = 24f,
+                viewportHeight = 24f
+            ).apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12.0f, 3.5f)
+                lineTo(12.0f, 14.5f)
+                moveTo(7.5f, 8.0f)
+                lineTo(12.0f, 3.5f)
+                lineTo(16.5f, 8.0f)
+            }
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.0f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(5.0f, 13.0f)
+                lineTo(5.0f, 17.5f)
+                quadTo(5.0f, 20.0f, 7.5f, 20.0f)
+                lineTo(16.5f, 20.0f)
+                quadTo(19.0f, 20.0f, 19.0f, 17.5f)
+                lineTo(19.0f, 13.0f)
+            }
+            }.build()
+            return _Share!!
+        }
 }

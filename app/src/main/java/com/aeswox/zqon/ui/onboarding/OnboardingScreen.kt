@@ -80,6 +80,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import com.aeswox.frostedjelly.core.components.FrostedModalSheet
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.FrostedHapticType
@@ -98,6 +99,7 @@ import com.aeswox.zqon.data.MartialArtStyle
 import com.aeswox.zqon.data.OnboardingGoal
 import com.aeswox.zqon.data.OnboardingLogic
 import com.aeswox.zqon.data.OnboardingResult
+import com.aeswox.zqon.data.PriorityMuscleGroup
 import com.aeswox.zqon.data.TrainingPhase
 import com.aeswox.zqon.data.WeeklyPlanPreset
 import com.aeswox.zqon.data.ZyqonAppState
@@ -187,6 +189,9 @@ fun OnboardingScreen(
         mutableStateOf(appState.preferences.selectedMartialArts.joinToString(",") { it.name })
     }
     var showAllMartialArts by rememberSaveable { mutableStateOf(false) }
+    var priorityMusclesCsv by rememberSaveable {
+        mutableStateOf(appState.preferences.priorityMuscles.joinToString(",") { it.name })
+    }
     var equipmentQuery by rememberSaveable { mutableStateOf("") }
     var selectedPresetId by rememberSaveable { mutableStateOf<String?>(null) }
     var expandedPresetId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -208,6 +213,15 @@ fun OnboardingScreen(
         selectedMartialArtsCsv.split(',')
             .mapNotNull { raw -> MartialArtStyle.entries.firstOrNull { it.name == raw } }
             .toSet()
+    }
+    val selectedPriorityMuscles = remember(priorityMusclesCsv) {
+        priorityMusclesCsv.split(',')
+            .mapNotNull { raw -> PriorityMuscleGroup.entries.firstOrNull { it.name == raw } }
+            .take(OnboardingLogic.MaxPriorityMuscles)
+            .toSet()
+    }
+    val effectivePriorityMuscles = remember(selectedGoals, selectedPriorityMuscles) {
+        if (OnboardingGoal.BuildMuscle in selectedGoals) selectedPriorityMuscles else emptySet()
     }
 
     val derivedPhase = remember(bodyWeightKg, targetWeightKg, selectedGoals) {
@@ -265,6 +279,7 @@ fun OnboardingScreen(
         weeklyDays,
         selectedGoals,
         selectedMartialArts,
+        effectivePriorityMuscles,
     ) {
         OnboardingLogic.rankWeeklyPresetsForOnboarding(
             presets = appState.weeklyPresets,
@@ -274,12 +289,20 @@ fun OnboardingScreen(
             weeklyDays = weeklyDays,
             goals = selectedGoals,
         ).map { preset ->
-            OnboardingLogic.integrateMartialArtsIntoPreset(
+            val withMartialArts = OnboardingLogic.integrateMartialArtsIntoPreset(
                 preset = preset,
                 selectedArts = if (OnboardingGoal.MartialArts in selectedGoals) selectedMartialArts else emptySet(),
                 gymAccess = selectedGymAccess,
                 ownedEquipment = ownedEquipment,
                 goals = selectedGoals,
+                exerciseLibrary = appState.exerciseLibrary,
+                experience = selectedExperience,
+            )
+            OnboardingLogic.applyPriorityMusclesToPreset(
+                preset = withMartialArts,
+                priorityMuscles = effectivePriorityMuscles,
+                gymAccess = selectedGymAccess,
+                ownedEquipment = ownedEquipment,
                 exerciseLibrary = appState.exerciseLibrary,
                 experience = selectedExperience,
             )
@@ -313,6 +336,7 @@ fun OnboardingScreen(
         gymAccessMode = selectedGymAccess,
         ownedEquipment = if (selectedGymAccess == GymAccessMode.HomeGear) ownedEquipment else emptySet(),
         selectedMartialArts = if (OnboardingGoal.MartialArts in selectedGoals) selectedMartialArts else emptySet(),
+        priorityMuscles = effectivePriorityMuscles,
         selectedPresetId = resolvedPresetId,
         applySmartNutrition = applySmartNutrition,
         scaleMuscleTargets = true,
@@ -520,6 +544,17 @@ fun OnboardingScreen(
                                     }
                                     selectedMartialArtsCsv = next.joinToString(",") { it.name }
                                 },
+                                selectedPriorityMuscles = selectedPriorityMuscles,
+                                onTogglePriorityMuscle = { group ->
+                                    val next = when {
+                                        group in selectedPriorityMuscles -> selectedPriorityMuscles - group
+                                        selectedPriorityMuscles.size < OnboardingLogic.MaxPriorityMuscles -> {
+                                            selectedPriorityMuscles + group
+                                        }
+                                        else -> selectedPriorityMuscles
+                                    }
+                                    priorityMusclesCsv = next.joinToString(",") { it.name }
+                                },
                                 showAllMartialArts = showAllMartialArts,
                                 onToggleShowAllMartialArts = { showAllMartialArts = !showAllMartialArts },
                                 selectedPace = selectedPace,
@@ -578,6 +613,8 @@ fun OnboardingScreen(
                                 smartProteinG = smartNutrition.proteinGoalG,
                                 hydrationMl = recommendedHydrationMl,
                                 setsPerMuscle = recommendedSetsPerMuscle,
+                                priorityMuscles = effectivePriorityMuscles,
+                                priorityBoostSets = OnboardingLogic.prioritySetBoostForExperience(selectedExperience),
                                 useMetricUnits = useMetricUnits,
                                 applySmartNutrition = applySmartNutrition,
                                 onToggleApplySmartNutrition = { applySmartNutrition = it },
@@ -613,7 +650,7 @@ fun OnboardingScreen(
                 ZyqonPrimaryActionButton(
                     text = when (stepIndex) {
                         0 -> stringResource(R.string.onboarding_get_started)
-                        TotalSteps - 1 -> if (isReplay) "Save Setup" else "Finish & Start"
+                        TotalSteps - 1 -> if (isReplay) "Save Setup" else "Continue"
                         else -> "Continue"
                     },
                     onClick = { goNext() },
@@ -997,7 +1034,7 @@ private fun AboutYouStepContent(
                     allowDecimal = true,
                     commitOnType = false,
                     directInputText = if (useMetricUnits) {
-                        "%.1f".format(bodyWeightKg).trimEnd('0').trimEnd('.')
+                        "%.1f".format(Locale.US, bodyWeightKg).trimEnd('0').trimEnd('.')
                     } else {
                         (bodyWeightKg * 2.20462).roundToInt().toString()
                     },
@@ -1025,6 +1062,8 @@ private fun GoalsAndPlanStepContent(
     onToggleGoal: (OnboardingGoal) -> Unit,
     selectedMartialArts: Set<MartialArtStyle>,
     onToggleMartialArt: (MartialArtStyle) -> Unit,
+    selectedPriorityMuscles: Set<PriorityMuscleGroup>,
+    onTogglePriorityMuscle: (PriorityMuscleGroup) -> Unit,
     showAllMartialArts: Boolean,
     onToggleShowAllMartialArts: () -> Unit,
     selectedPace: GoalPace,
@@ -1070,6 +1109,68 @@ private fun GoalsAndPlanStepContent(
                     onClick = { onToggleGoal(goal) },
                     modifier = Modifier.testTag("onboarding_goal_${goal.name.lowercase()}"),
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = OnboardingGoal.BuildMuscle in selectedGoals,
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically(),
+        ) {
+            FrostedQuietCard(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(FrostedSpacing.pageGutter),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.sm)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xxs)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Focus muscles (optional)",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            if (selectedPriorityMuscles.isNotEmpty()) {
+                                Text(
+                                    text = "${selectedPriorityMuscles.size}/${OnboardingLogic.MaxPriorityMuscles}",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum",
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Pick up to 3 muscles to prioritize. Leave blank to train all muscles equally.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                        verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                    ) {
+                        PriorityMuscleGroup.entries.forEach { group ->
+                            ZyqonFilterChip(
+                                label = group.label,
+                                selected = group in selectedPriorityMuscles,
+                                onClick = { onTogglePriorityMuscle(group) },
+                                modifier = Modifier.testTag("onboarding_priority_${group.name.lowercase()}"),
+                            )
+                        }
+                    }
+                    if (selectedPriorityMuscles.size >= OnboardingLogic.MaxPriorityMuscles) {
+                        Text(
+                            text = "Up to 3 focus muscles — deselect one to swap.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
 
@@ -1145,7 +1246,7 @@ private fun GoalsAndPlanStepContent(
                     allowDecimal = true,
                     commitOnType = false,
                     directInputText = if (useMetricUnits) {
-                        "%.1f".format(targetWeightKg).trimEnd('0').trimEnd('.')
+                        "%.1f".format(Locale.US, targetWeightKg).trimEnd('0').trimEnd('.')
                     } else {
                         (targetWeightKg * 2.20462).roundToInt().toString()
                     },
@@ -1411,6 +1512,8 @@ private fun WeeklySplitStepContent(
     smartProteinG: Int,
     hydrationMl: Int,
     setsPerMuscle: Int,
+    priorityMuscles: Set<PriorityMuscleGroup>,
+    priorityBoostSets: Int,
     useMetricUnits: Boolean,
     applySmartNutrition: Boolean,
     onToggleApplySmartNutrition: (Boolean) -> Unit,
@@ -1469,6 +1572,16 @@ private fun WeeklySplitStepContent(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (priorityMuscles.isNotEmpty()) {
+                    Text(
+                        text = "Prioritizing ${priorityMuscles.joinToString(", ") { it.label }} (+$priorityBoostSets sets/wk)",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             }
         }
 

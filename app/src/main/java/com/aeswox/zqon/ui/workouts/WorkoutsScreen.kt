@@ -6,12 +6,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -31,9 +33,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import com.aeswox.frostedjelly.core.components.FrostedMorphingMenuItem
-import com.aeswox.frostedjelly.core.components.FrostedMorphingOverflowMenu
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
+import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.R
 import com.aeswox.zqon.data.WorkoutRoutine
@@ -44,10 +46,13 @@ import com.aeswox.zqon.ui.components.ZyqonCompactActionPill
 import com.aeswox.zqon.ui.components.ZyqonContentMaxWidth
 import com.aeswox.zqon.ui.components.ZyqonFeaturedActionCard
 import com.aeswox.zqon.ui.components.ZyqonFilterChip
+import com.aeswox.zqon.ui.components.ZyqonFloatingOverflowOverlay
 import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonScreenHeader
 import com.aeswox.zqon.ui.components.ZyqonSectionHeader
 import com.aeswox.zqon.ui.components.ZyqonSessionCard
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 
 @Composable
 fun WorkoutsScreen(
@@ -70,10 +75,10 @@ fun WorkoutsScreen(
     }
     var selectedCategory by rememberSaveable { mutableStateOf(WorkoutCategory.All) }
 
-    val featuredRoutine = remember(appState.routines, appState.muscleTargets) {
+    val featuredRoutine = remember(appState.routines, appState.muscleTargets, appState.preferences.priorityMuscles) {
         appState.recommendedRoutine()
     }
-    val featuredRestedLabel = remember(featuredRoutine, appState.history) {
+    val featuredRestedLabel = remember(featuredRoutine, appState.history, appState.currentDateIso) {
         featuredRoutine?.let { appState.restedLabelForRoutine(it) } ?: "Create your first routine"
     }
     val visibleRoutines = remember(appState.routines, selectedCategory) {
@@ -88,15 +93,27 @@ fun WorkoutsScreen(
     val tomorrowSplit = appState.tomorrowSplitDay()
     val weeklySummary = "${todaySplit.shortLabel}: ${todaySplit.title} · ${appState.activeSplitDaysCount} days/wk"
 
+    val workoutsHazeState = remember { HazeState() }
+    val createWorkoutLabel = stringResource(R.string.menu_create_workout)
+    val themeToggleLabel = stringResource(
+        if (darkTheme) R.string.menu_light_mode else R.string.menu_dark_mode,
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .testTag("workouts_screen"),
     ) {
-        ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = workoutsHazeState)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
 
-        LazyColumn(
+            LazyColumn(
             modifier = Modifier
                 .physicsBounceOverscroll()
                 .fillMaxSize()
@@ -307,6 +324,25 @@ fun WorkoutsScreen(
                 }
             }
         }
+        }
+        ZyqonFloatingOverflowOverlay(
+            items = listOf(
+                FrostedMorphingMenuItem(
+                    label = createWorkoutLabel,
+                    icon = ZyqonIcons.Add,
+                    onClick = onOpenCreateWorkout,
+                ),
+                FrostedMorphingMenuItem(
+                    label = themeToggleLabel,
+                    icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
+                    onClick = onToggleDarkTheme,
+                ),
+            ),
+            hazeState = workoutsHazeState,
+            topPadding = FrostedSpacing.pageGutter,
+            contentDescription = stringResource(R.string.cd_more_options),
+            testTag = "workouts_more_menu_button",
+        )
     }
 }
 
@@ -326,22 +362,7 @@ private fun WorkoutsHeader(
     ZyqonScreenHeader(
         title = stringResource(R.string.workouts_title),
         trailing = {
-            FrostedMorphingOverflowMenu(
-                items = listOf(
-                    FrostedMorphingMenuItem(
-                        label = createWorkoutLabel,
-                        icon = ZyqonIcons.Add,
-                        onClick = onOpenCreateWorkout,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = themeToggleLabel,
-                        icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
-                        onClick = onToggleDarkTheme,
-                    ),
-                ),
-                contentDescription = stringResource(R.string.cd_more_options),
-                modifier = Modifier.testTag("workouts_more_menu_button"),
-            )
+            Spacer(modifier = Modifier.size(FrostedSize.minimumTouchTarget))
         },
     )
 }

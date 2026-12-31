@@ -1,5 +1,6 @@
 package com.aeswox.zqon.ui.wellness
 
+import android.os.SystemClock
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -31,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,6 +48,9 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.aeswox.frostedjelly.core.components.FrostedMagneticSlider
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.FrostedNumberPopInText
@@ -92,8 +97,11 @@ fun MeditationScreen(
     var remainingSeconds by rememberSaveable(meditation.selectedDurationMinutes) {
         mutableIntStateOf(meditation.selectedDurationMinutes * 60)
     }
+    var endRealtimeMs by rememberSaveable { mutableLongStateOf(0L) }
+    var sessionStartRealtimeMs by rememberSaveable { mutableLongStateOf(0L) }
     var breathCycleSeconds by rememberSaveable { mutableIntStateOf(0) }
     var completedBanner by rememberSaveable { mutableStateOf(false) }
+    var lastPlayedBreathPhase by rememberSaveable { mutableIntStateOf(-1) }
 
     val view = LocalView.current
     DisposableEffect(view, keepScreenAwake, isRunning) {
@@ -102,22 +110,69 @@ fun MeditationScreen(
         onDispose { view.keepScreenOn = prev }
     }
 
-    LaunchedEffect(isRunning) {
-        while (isRunning) {
-            delay(1000L)
-            if (remainingSeconds > 1) {
-                remainingSeconds--
-                breathCycleSeconds = (breathCycleSeconds + 1) % 16
-                if (breathCycleSeconds % 4 == 0) {
-                    cuePlayer.playBreathPhaseTick(hapticFeedback)
-                }
-            } else {
-                remainingSeconds = 0
-                isRunning = false
-                completedBanner = true
-                cuePlayer.playSessionComplete(audioCuesEnabled, hapticFeedback)
-                onCompleteSession()
+    fun syncTimerFromClock() {
+        if (!isRunning || endRealtimeMs <= 0L) return
+        val now = SystemClock.elapsedRealtime()
+        val remainingMs = (endRealtimeMs - now).coerceAtLeast(0L)
+        if (remainingMs <= 0L) {
+            remainingSeconds = 0
+            endRealtimeMs = 0L
+            sessionStartRealtimeMs = 0L
+            isRunning = false
+            completedBanner = true
+            breathCycleSeconds = 0
+            lastPlayedBreathPhase = -1
+            cuePlayer.playSessionComplete(audioCuesEnabled, hapticFeedback)
+            onCompleteSession()
+            return
+        }
+        val nextRemaining = ((remainingMs + 999L) / 1000L).toInt()
+        remainingSeconds = nextRemaining
+        val elapsedSec = if (sessionStartRealtimeMs > 0L) {
+            ((now - sessionStartRealtimeMs).coerceAtLeast(0L) / 1000L).toInt()
+        } else {
+            ((meditation.selectedDurationMinutes * 60) - nextRemaining).coerceAtLeast(0)
+        }
+        breathCycleSeconds = elapsedSec % 16
+        val phaseStep = elapsedSec / 4
+        if (phaseStep != lastPlayedBreathPhase) {
+            val hadPrevious = lastPlayedBreathPhase >= 0
+            lastPlayedBreathPhase = phaseStep
+            if (hadPrevious) {
+                cuePlayer.playBreathPhaseTick(hapticFeedback)
             }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, isRunning, endRealtimeMs) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                syncTimerFromClock()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(isRunning, endRealtimeMs) {
+        if (isRunning && endRealtimeMs <= 0L) {
+            val now = SystemClock.elapsedRealtime()
+            endRealtimeMs = now + remainingSeconds * 1000L
+            sessionStartRealtimeMs = now - breathCycleSeconds * 1000L
+            lastPlayedBreathPhase = breathCycleSeconds / 4
+        }
+        while (isRunning) {
+            syncTimerFromClock()
+            if (!isRunning) break
+            delay(250L)
+        }
+    }
+
+    LaunchedEffect(completedBanner) {
+        if (completedBanner) {
+            delay(3500L)
+            completedBanner = false
         }
     }
 
@@ -280,6 +335,10 @@ fun MeditationScreen(
                                 onValueChange = { idx ->
                                     val mins = MeditationDurations[idx]
                                     isRunning = false
+                                    endRealtimeMs = 0L
+                                    sessionStartRealtimeMs = 0L
+                                    breathCycleSeconds = 0
+                                    lastPlayedBreathPhase = -1
                                     completedBanner = false
                                     remainingSeconds = mins * 60
                                     onSelectDuration(mins)
@@ -340,6 +399,10 @@ fun MeditationScreen(
                         text = "Reset",
                         onClick = {
                             completedBanner = false
+                            endRealtimeMs = 0L
+                            sessionStartRealtimeMs = 0L
+                            breathCycleSeconds = 0
+                            lastPlayedBreathPhase = -1
                             remainingSeconds = totalSeconds
                         },
                         modifier = Modifier.testTag("meditation_reset_button"),
@@ -353,11 +416,23 @@ fun MeditationScreen(
                     },
                     leadingIcon = if (isRunning) ZyqonIcons.Pause else ZyqonIcons.Spa,
                     onClick = {
-                        if (remainingSeconds == 0) {
-                            remainingSeconds = totalSeconds
+                        if (isRunning) {
+                            syncTimerFromClock()
+                            endRealtimeMs = 0L
+                            isRunning = false
+                        } else {
+                            if (remainingSeconds == 0) {
+                                remainingSeconds = totalSeconds
+                                breathCycleSeconds = 0
+                                lastPlayedBreathPhase = -1
+                            }
+                            completedBanner = false
+                            val now = SystemClock.elapsedRealtime()
+                            endRealtimeMs = now + remainingSeconds * 1000L
+                            sessionStartRealtimeMs = now - breathCycleSeconds * 1000L
+                            lastPlayedBreathPhase = breathCycleSeconds / 4
+                            isRunning = true
                         }
-                        completedBanner = false
-                        isRunning = !isRunning
                     },
                     applyNavBarPadding = true,
                     modifier = Modifier.testTag("meditation_toggle_button"),

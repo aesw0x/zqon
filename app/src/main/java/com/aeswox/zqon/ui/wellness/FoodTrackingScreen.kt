@@ -57,10 +57,14 @@ import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
 import com.aeswox.frostedjelly.core.theme.FrostedRadius
 import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
+import com.aeswox.zqon.data.DailyFuelingTargets
 import com.aeswox.zqon.data.FoodState
 import com.aeswox.zqon.data.LoggedFoodEntry
 import com.aeswox.zqon.data.MealType
+import com.aeswox.zqon.data.SavedMealCombo
+import com.aeswox.zqon.data.SavedMealItem
 import com.aeswox.zqon.data.formatCommaNumber
+import com.aeswox.zqon.data.toSavedMealItem
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
 import com.aeswox.zqon.ui.components.ZyqonCircleIconButton
 import com.aeswox.zqon.ui.components.ZyqonCompactActionPill
@@ -69,6 +73,8 @@ import com.aeswox.zqon.ui.components.ZyqonFilterChip
 import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonPrimaryActionButton
+import com.aeswox.zqon.ui.components.ZyqonSaveMealComboSheetContent
+import com.aeswox.zqon.ui.components.ZyqonSecondaryPillButton
 import com.aeswox.zqon.ui.components.ZyqonSectionEyebrow
 import com.aeswox.zqon.ui.components.ZyqonSegmentedToggle
 import com.aeswox.zqon.ui.components.ZyqonSheetContainer
@@ -86,6 +92,8 @@ import kotlin.math.roundToInt
 private sealed interface FoodLogSheet {
     data object EditGoals : FoodLogSheet
     data class EditEntry(val entry: LoggedFoodEntry) : FoodLogSheet
+    data class SaveMealCombo(val mealType: MealType, val items: List<SavedMealItem>) : FoodLogSheet
+    data class ConfirmDeleteCombo(val combo: SavedMealCombo) : FoodLogSheet
 }
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -109,12 +117,19 @@ fun FoodTrackingScreen(
     onUpdateNutritionGoals: (Int, Int, Int, Int) -> Unit,
     modifier: Modifier = Modifier,
     onRestoreEntry: (LoggedFoodEntry) -> Unit = {},
+    todayDailyFueling: DailyFuelingTargets? = null,
+    onSaveMealCombo: ((name: String, mealType: MealType, items: List<SavedMealItem>) -> Unit)? = null,
+    onLogSavedMealCombo: ((SavedMealCombo, MealType, String) -> Unit)? = null,
+    onDeleteSavedMealCombo: ((String) -> Unit)? = null,
 ) {
     var activeSheet by remember { mutableStateOf<FoodLogSheet?>(null) }
     var selectedDateIso by rememberSaveable(food.currentDateIso) { mutableStateOf(food.currentDateIso) }
     var recentlyDeleted by remember { mutableStateOf<LoggedFoodEntry?>(null) }
     var showUndoToast by remember { mutableStateOf(false) }
     var undoToastNonce by remember { mutableIntStateOf(0) }
+    var statusToastTitle by remember { mutableStateOf("") }
+    var showStatusToast by remember { mutableStateOf(false) }
+    var statusToastNonce by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(showUndoToast, undoToastNonce) {
         if (showUndoToast) {
@@ -123,7 +138,22 @@ fun FoodTrackingScreen(
         }
     }
 
+    LaunchedEffect(showStatusToast, statusToastNonce) {
+        if (showStatusToast) {
+            delay(2200L)
+            showStatusToast = false
+        }
+    }
+
+    val showStatus: (String) -> Unit = { title ->
+        showUndoToast = false
+        statusToastTitle = title
+        showStatusToast = true
+        statusToastNonce++
+    }
+
     val deleteWithUndo: (LoggedFoodEntry) -> Unit = { entry ->
+        showStatusToast = false
         recentlyDeleted = entry
         showUndoToast = true
         undoToastNonce++
@@ -155,11 +185,14 @@ fun FoodTrackingScreen(
         }
     }
 
+    val isViewingToday = selectedDateIso == food.currentDateIso
+    val activeCalorieGoal = if (isViewingToday && todayDailyFueling != null) todayDailyFueling.calorieGoal else food.calorieGoal
+    val activeCarbsGoalG = if (isViewingToday && todayDailyFueling != null) todayDailyFueling.carbsGoalG else food.carbsGoalG
     val dayCalories = food.caloriesOnDate(selectedDateIso)
     val dayProtein = food.proteinOnDate(selectedDateIso)
     val dayCarbs = food.carbsOnDate(selectedDateIso)
     val dayFat = food.fatOnDate(selectedDateIso)
-    val dayRemaining = (food.calorieGoal - dayCalories).coerceAtLeast(0)
+    val dayRemaining = (activeCalorieGoal - dayCalories).coerceAtLeast(0)
     val canGoNext = selectedDate.isBefore(todayDate)
     val canGoPrevious = selectedDate.isAfter(todayDate.minusDays(30))
     val showCopyYesterday = selectedDateIso == food.currentDateIso &&
@@ -303,12 +336,18 @@ fun FoodTrackingScreen(
                                             color = MaterialTheme.colorScheme.onSurface,
                                         )
                                         Text(
-                                            text = "/ ${formatCommaNumber(food.calorieGoal)} kcal",
+                                            text = "/ ${formatCommaNumber(activeCalorieGoal)} kcal",
                                             style = MaterialTheme.typography.bodyLarge.copy(
                                                 fontFeatureSettings = "tnum",
                                             ),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             modifier = Modifier.padding(bottom = 6.dp),
+                                        )
+                                    }
+                                    if (isViewingToday && todayDailyFueling?.statusLabel != null) {
+                                        ZyqonInfoBadge(
+                                            text = todayDailyFueling.statusLabel,
+                                            highlighted = todayDailyFueling.isTrainingDay,
                                         )
                                     }
                                 }
@@ -323,8 +362,8 @@ fun FoodTrackingScreen(
                                     )
                                     ZyqonVolumeBarRow(
                                         label = "Carbs",
-                                        valueLabel = "$dayCarbs / ${food.carbsGoalG} g",
-                                        progressFraction = dayCarbs.toFloat() / food.carbsGoalG.coerceAtLeast(1),
+                                        valueLabel = "$dayCarbs / $activeCarbsGoalG g",
+                                        progressFraction = dayCarbs.toFloat() / activeCarbsGoalG.coerceAtLeast(1),
                                         animationKey = dayCarbs,
                                     )
                                     ZyqonVolumeBarRow(
@@ -333,6 +372,105 @@ fun FoodTrackingScreen(
                                         progressFraction = dayFat.toFloat() / food.fatGoalG.coerceAtLeast(1),
                                         animationKey = dayFat,
                                     )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (food.savedMeals.isNotEmpty() && onLogSavedMealCombo != null) {
+                    item(key = "food_saved_meals") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(horizontal = FrostedSpacing.pageGutter),
+                        ) {
+                            FrostedQuietCard(
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(FrostedSpacing.pageGutter),
+                            ) {
+                                val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.sm)) {
+                                    Text(
+                                        text = "Saved meals",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    food.savedMeals.forEachIndexed { index, combo ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = combo.name,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${combo.defaultMealType.label} · ${combo.items.size} item${if (combo.items.size == 1) "" else "s"} · ${formatCommaNumber(combo.totalCalories)} kcal · P ${combo.totalProteinG}g",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            if (onDeleteSavedMealCombo != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(FrostedSize.minimumTouchTarget)
+                                                        .clip(CircleShape)
+                                                        .jellyClick(
+                                                            scaleDownTo = ZyqonMotion.PressScaleCircle,
+                                                            role = Role.Button,
+                                                            haptic = FrostedHapticType.Tap,
+                                                            onClick = { activeSheet = FoodLogSheet.ConfirmDeleteCombo(combo) },
+                                                        )
+                                                        .semantics { contentDescription = "Delete ${combo.name}" },
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = ZyqonIcons.Delete,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(16.dp),
+                                                    )
+                                                }
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(FrostedSize.minimumTouchTarget)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+                                                    .jellyClick(
+                                                        scaleDownTo = ZyqonMotion.PressScaleCircle,
+                                                        role = Role.Button,
+                                                        haptic = FrostedHapticType.Confirm,
+                                                        onClick = {
+                                                            onLogSavedMealCombo(combo, combo.defaultMealType, selectedDateIso)
+                                                            showStatus("Logged ${combo.name} (+${formatCommaNumber(combo.totalCalories)} kcal)")
+                                                        },
+                                                    )
+                                                    .semantics { contentDescription = "Log ${combo.name}" }
+                                                    .testTag("food_log_saved_meal_${combo.id}"),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Icon(
+                                                    imageVector = ZyqonIcons.Add,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurface,
+                                                    modifier = Modifier.size(18.dp),
+                                                )
+                                            }
+                                        }
+                                        if (index < food.savedMeals.lastIndex) {
+                                            HorizontalDivider(thickness = 1.dp, color = dividerColor)
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -398,26 +536,59 @@ fun FoodTrackingScreen(
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 )
                                             }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(FrostedSize.minimumTouchTarget)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
-                                                    .jellyClick(
-                                                        scaleDownTo = ZyqonMotion.PressScaleCircle,
-                                                        role = Role.Button,
-                                                        onClick = { onAddFoodForMeal(meal, selectedDateIso) },
-                                                    )
-                                                    .semantics { contentDescription = "Add food to ${meal.label}" }
-                                                    .testTag("add_food_${meal.name.lowercase()}"),
-                                                contentAlignment = Alignment.Center,
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                                                verticalAlignment = Alignment.CenterVertically,
                                             ) {
-                                                Icon(
-                                                    imageVector = ZyqonIcons.Add,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onSurface,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
+                                                if (items.isNotEmpty() && onSaveMealCombo != null) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(FrostedSize.minimumTouchTarget)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f))
+                                                            .jellyClick(
+                                                                scaleDownTo = ZyqonMotion.PressScaleCircle,
+                                                                role = Role.Button,
+                                                                onClick = {
+                                                                    activeSheet = FoodLogSheet.SaveMealCombo(
+                                                                        mealType = meal,
+                                                                        items = items.map { it.toSavedMealItem() },
+                                                                    )
+                                                                },
+                                                            )
+                                                            .semantics { contentDescription = "Save ${meal.label} as meal combo" }
+                                                            .testTag("save_meal_${meal.name.lowercase()}"),
+                                                        contentAlignment = Alignment.Center,
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = ZyqonIcons.BookmarkOutlined,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            modifier = Modifier.size(18.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(FrostedSize.minimumTouchTarget)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+                                                        .jellyClick(
+                                                            scaleDownTo = ZyqonMotion.PressScaleCircle,
+                                                            role = Role.Button,
+                                                            onClick = { onAddFoodForMeal(meal, selectedDateIso) },
+                                                        )
+                                                        .semantics { contentDescription = "Add food to ${meal.label}" }
+                                                        .testTag("add_food_${meal.name.lowercase()}"),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Icon(
+                                                        imageVector = ZyqonIcons.Add,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.size(18.dp),
+                                                    )
+                                                }
                                             }
                                         }
 
@@ -563,6 +734,55 @@ fun FoodTrackingScreen(
                 )
             }
         }
+
+        FrostedToastContainer(
+            isOpen = showStatusToast && !showUndoToast,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .widthIn(max = ZyqonContentMaxWidth)
+                .padding(
+                    start = FrostedSpacing.pageGutter,
+                    end = FrostedSpacing.pageGutter,
+                    bottom = FrostedSpacing.xxl + FrostedSpacing.xl + FrostedSpacing.sm,
+                ),
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .shadow(
+                        elevation = 10.dp,
+                        shape = toastShape,
+                        ambientColor = Color.Black.copy(alpha = 0.10f),
+                        spotColor = Color.Black.copy(alpha = 0.16f),
+                    )
+                    .clip(toastShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh, toastShape)
+                    .border(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
+                        shape = toastShape,
+                    )
+                    .padding(horizontal = FrostedSpacing.md, vertical = FrostedSpacing.sm),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.sm),
+            ) {
+                Icon(
+                    imageVector = ZyqonIcons.CheckCircle,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = statusToastTitle,
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
     }
 
     FrostedModalSheet(
@@ -631,18 +851,21 @@ fun FoodTrackingScreen(
 
             is FoodLogSheet.EditEntry -> {
                 val entry = sheet.entry
+                val catalogMatch = remember(entry.name, food.catalog) {
+                    food.catalog.firstOrNull { it.name.equals(entry.name, ignoreCase = true) }
+                }
                 val baseFactor = entry.servings.coerceAtLeast(0.05)
-                val perServingCal = entry.calories / baseFactor
-                val perServingP = entry.proteinG / baseFactor
-                val perServingC = entry.carbsG / baseFactor
-                val perServingF = entry.fatG / baseFactor
+                val perServingCal = catalogMatch?.caloriesPerServing?.toDouble() ?: (entry.calories / baseFactor)
+                val perServingP = catalogMatch?.proteinG?.toDouble() ?: (entry.proteinG / baseFactor)
+                val perServingC = catalogMatch?.carbsG?.toDouble() ?: (entry.carbsG / baseFactor)
+                val perServingF = catalogMatch?.fatG?.toDouble() ?: (entry.fatG / baseFactor)
 
                 val hadGrams = entry.gramsLogged != null && entry.gramsLogged > 0
                 val origGrams = (entry.gramsLogged ?: 100).coerceAtLeast(1)
 
                 var draftMeal by remember(entry.id) { mutableStateOf(entry.mealType) }
                 var useGramsMode by remember(entry.id) { mutableStateOf(hadGrams) }
-                var draftServings by remember(entry.id) { mutableDoubleStateOf(entry.servings) }
+                var draftServings by remember(entry.id) { mutableDoubleStateOf(entry.servings.coerceIn(0.25, 20.0)) }
                 var draftGrams by remember(entry.id) { mutableIntStateOf(origGrams) }
 
                 val effectiveServings = if (hadGrams && useGramsMode) {
@@ -699,7 +922,17 @@ fun FoodTrackingScreen(
                         ZyqonSegmentedToggle(
                             options = listOf("Servings", "Grams (g)"),
                             selectedIndex = if (useGramsMode) 1 else 0,
-                            onSelected = { idx -> useGramsMode = idx == 1 },
+                            onSelected = { idx ->
+                                val nextGramsMode = idx == 1
+                                if (nextGramsMode != useGramsMode) {
+                                    if (nextGramsMode) {
+                                        draftGrams = (origGrams * (draftServings / baseFactor)).roundToInt().coerceIn(5, 2000)
+                                    } else {
+                                        draftServings = (entry.servings * (draftGrams.toDouble() / origGrams)).coerceIn(0.25, 20.0)
+                                    }
+                                    useGramsMode = nextGramsMode
+                                }
+                            },
                         )
                     }
 
@@ -726,17 +959,17 @@ fun FoodTrackingScreen(
                             valueText = if (draftServings % 1.0 == 0.0) {
                                 "${draftServings.toInt()}"
                             } else {
-                                "%.2f".format(draftServings).trimEnd('0').trimEnd('.')
+                                "%.2f".format(Locale.US, draftServings).trimEnd('0').trimEnd('.')
                             },
                             canDecrement = draftServings > 0.25,
-                            canIncrement = draftServings < 10.0,
+                            canIncrement = draftServings < 20.0,
                             onDecrement = { draftServings = (draftServings - 0.5).coerceAtLeast(0.25) },
-                            onIncrement = { draftServings = (draftServings + 0.5).coerceAtMost(10.0) },
-                            directInputText = if (draftServings % 1.0 == 0.0) "${draftServings.toInt()}" else "%.2f".format(draftServings).trimEnd('0').trimEnd('.'),
+                            onIncrement = { draftServings = (draftServings + 0.5).coerceAtMost(20.0) },
+                            directInputText = if (draftServings % 1.0 == 0.0) "${draftServings.toInt()}" else "%.2f".format(Locale.US, draftServings).trimEnd('0').trimEnd('.'),
                             allowDecimal = true,
                             onDirectInput = { text ->
                                 text.toDoubleOrNull()?.let { parsed ->
-                                    draftServings = parsed.coerceIn(0.25, 10.0)
+                                    draftServings = parsed.coerceIn(0.25, 20.0)
                                 }
                             },
                         )
@@ -751,6 +984,36 @@ fun FoodTrackingScreen(
                         },
                     )
                 }
+            }
+
+            is FoodLogSheet.SaveMealCombo -> ZyqonSaveMealComboSheetContent(
+                defaultName = "My ${sheet.mealType.label}",
+                defaultMealType = sheet.mealType,
+                items = sheet.items,
+                onSave = { name, mealType ->
+                    onSaveMealCombo?.invoke(name, mealType, sheet.items)
+                    activeSheet = null
+                    showStatus("Saved $name")
+                },
+            )
+
+            is FoodLogSheet.ConfirmDeleteCombo -> ZyqonSheetContainer(
+                title = "Delete \"${sheet.combo.name}\"?",
+                subtitle = "This removes the saved meal combo. Past food logs stay intact.",
+            ) {
+                ZyqonSecondaryPillButton(
+                    text = "Cancel",
+                    onClick = { activeSheet = null },
+                )
+                ZyqonPrimaryActionButton(
+                    text = "Delete meal",
+                    destructive = true,
+                    onClick = {
+                        onDeleteSavedMealCombo?.invoke(sheet.combo.id)
+                        activeSheet = null
+                    },
+                    modifier = Modifier.testTag("confirm_delete_saved_meal_button"),
+                )
             }
         }
     }

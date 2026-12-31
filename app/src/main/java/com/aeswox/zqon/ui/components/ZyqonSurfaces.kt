@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -50,7 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.aeswox.frostedjelly.core.components.FrostedMorphingMenuItem
+import com.aeswox.frostedjelly.core.components.FrostedMorphingOverflowMenu
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
+import dev.chrisbanes.haze.HazeState
 import com.aeswox.frostedjelly.core.motion.FrostedHapticType
 import com.aeswox.frostedjelly.core.motion.jellyClick
 import com.aeswox.frostedjelly.core.motion.rememberFrostedHaptics
@@ -524,6 +529,7 @@ fun ZyqonSheetContainer(
     primaryActionText: String? = null,
     primaryActionTestTag: String? = null,
     primaryActionHaptic: FrostedHapticType = FrostedHapticType.PrimaryAction,
+    primaryActionEnabled: Boolean = true,
     onPrimaryAction: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
@@ -568,6 +574,7 @@ fun ZyqonSheetContainer(
             ZyqonPrimaryActionButton(
                 text = primaryActionText,
                 onClick = onPrimaryAction,
+                enabled = primaryActionEnabled,
                 haptic = primaryActionHaptic,
                 modifier = if (primaryActionTestTag != null) {
                     Modifier.testTag(primaryActionTestTag)
@@ -965,5 +972,38 @@ fun ZyqonSessionCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+fun BoxScope.ZyqonFloatingOverflowOverlay(
+    items: List<FrostedMorphingMenuItem>,
+    hazeState: HazeState,
+    topPadding: Dp = FrostedSpacing.pageGutter,
+    maxWidth: Dp = ZyqonContentMaxWidth,
+    contentDescription: String = "More options",
+    testTag: String? = null,
+) {
+    if (items.isEmpty()) return
+    val widthModifier = if (maxWidth != Dp.Unspecified) {
+        Modifier.widthIn(max = maxWidth)
+    } else {
+        Modifier
+    }
+    Box(
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .then(widthModifier)
+            .statusBarsPadding()
+            .padding(top = topPadding, end = FrostedSpacing.pageGutter),
+        contentAlignment = Alignment.TopEnd,
+    ) {
+        FrostedMorphingOverflowMenu(
+            items = items,
+            hazeState = hazeState,
+            contentDescription = contentDescription,
+            modifier = if (testTag != null) Modifier.testTag(testTag) else Modifier,
+        )
     }
 }

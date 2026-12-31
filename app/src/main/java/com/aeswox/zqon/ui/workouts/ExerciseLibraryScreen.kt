@@ -50,6 +50,9 @@ import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
 import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.data.ExerciseDefinition
+import com.aeswox.zqon.data.ExperienceLevel
+import com.aeswox.zqon.data.GymAccessMode
+import com.aeswox.zqon.data.OnboardingLogic
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
 import com.aeswox.zqon.ui.components.ZyqonCircleIconButton
 import com.aeswox.zqon.ui.components.ZyqonCompactActionPill
@@ -72,6 +75,9 @@ fun ExerciseLibraryScreen(
     defaultRestSeconds: Int = 60,
     weightStepKg: Double = 2.5,
     priorityExerciseIds: Set<String> = emptySet(),
+    gymAccessMode: GymAccessMode = GymAccessMode.FullGym,
+    ownedEquipment: Set<String> = emptySet(),
+    experienceLevel: ExperienceLevel = ExperienceLevel.Intermediate,
     onAddCustomExercise: (ExerciseDefinition) -> Boolean = { false },
     onBack: () -> Unit,
     onExerciseClick: (String) -> Unit,
@@ -80,6 +86,7 @@ fun ExerciseLibraryScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedMuscleFilter by rememberSaveable { mutableStateOf(initialMuscleFilter) }
+    var myGearOnly by rememberSaveable(gymAccessMode) { mutableStateOf(gymAccessMode != GymAccessMode.FullGym) }
     var createSheetInitialName by rememberSaveable { mutableStateOf<String?>(null) }
 
     val filters = remember(library) { ZyqonMuscleCatalog.orderedFiltersFor(library) }
@@ -92,7 +99,26 @@ fun ExerciseLibraryScreen(
             priorityExerciseIds = priorityExerciseIds,
         )
     }
-    val filtered = searchResult.matches
+    val filtered = remember(searchResult.matches, myGearOnly, gymAccessMode, ownedEquipment, searchQuery, experienceLevel) {
+        val gearFiltered = if (gymAccessMode != GymAccessMode.FullGym && myGearOnly) {
+            searchResult.matches.filter { ex ->
+                OnboardingLogic.isExerciseEquipmentCompatible(ex, gymAccessMode, ownedEquipment)
+            }
+        } else {
+            searchResult.matches
+        }
+        if (searchQuery.isBlank() && experienceLevel == ExperienceLevel.Beginner) {
+            gearFiltered.sortedBy { ex ->
+                when (ex.difficulty.trim().lowercase()) {
+                    "beginner" -> 0
+                    "intermediate" -> 1
+                    else -> 2
+                }
+            }
+        } else {
+            gearFiltered
+        }
+    }
     val listState = rememberLazyListState()
     var lastScrollKey by rememberSaveable { mutableStateOf("$searchQuery\u0000$selectedMuscleFilter") }
     LaunchedEffect(searchQuery, selectedMuscleFilter) {
@@ -168,6 +194,17 @@ fun ExerciseLibraryScreen(
                     contentPadding = PaddingValues(horizontal = FrostedSpacing.pageGutter),
                     horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
                 ) {
+                    if (gymAccessMode != GymAccessMode.FullGym) {
+                        item(key = "library_my_gear_toggle") {
+                            val gearLabel = if (gymAccessMode == GymAccessMode.BodyweightOnly) "Bodyweight only" else "My gear"
+                            ZyqonFilterChip(
+                                label = gearLabel,
+                                selected = myGearOnly,
+                                onClick = { myGearOnly = !myGearOnly },
+                                modifier = Modifier.testTag("exercise_my_gear_toggle"),
+                            )
+                        }
+                    }
                     items(filters, key = { it }) { filter ->
                         ZyqonFilterChip(
                             label = filter,
@@ -230,10 +267,19 @@ fun ExerciseLibraryScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 val showCrossFilter = selectedMuscleFilter != "All" && searchResult.crossFilterMatchCount > 0
+                                val showAllEquipment = gymAccessMode != GymAccessMode.FullGym && myGearOnly && searchResult.matches.isNotEmpty()
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
                                     verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
                                 ) {
+                                    if (showAllEquipment) {
+                                        ZyqonCompactActionPill(
+                                            label = "Show all equipment",
+                                            icon = ZyqonIcons.Tune,
+                                            onClick = { myGearOnly = false },
+                                            modifier = Modifier.testTag("exercise_library_show_all_equipment"),
+                                        )
+                                    }
                                     if (showCrossFilter) {
                                         ZyqonCompactActionPill(
                                             label = "Show ${searchResult.crossFilterMatchCount} in All",

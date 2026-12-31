@@ -13,6 +13,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -20,6 +21,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,6 +31,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
@@ -46,6 +49,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -55,6 +59,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aeswox.frostedjelly.core.motion.FrostedHapticType
+import com.aeswox.frostedjelly.core.motion.jellyClick
 import com.aeswox.frostedjelly.core.motion.rememberFrostedReducedMotion
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.R
@@ -96,6 +102,7 @@ data class ZyqonMuscleCallout(
     val anchorXOffsetDp: Dp,
     val anchorYFraction: Float,
     val isSecondary: Boolean = false,
+    val onClick: (() -> Unit)? = null,
 )
 
 /**
@@ -410,6 +417,22 @@ private fun ZyqonMuscleCalloutsOverlay(
                         )
                     }
                     .widthIn(max = 88.dp)
+                    .let { base ->
+                        val click = callout.onClick
+                        if (click != null) {
+                            base
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .jellyClick(
+                                    role = Role.Button,
+                                    haptic = FrostedHapticType.Tap,
+                                    onClick = click,
+                                )
+                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                        } else {
+                            base
+                        }
+                    }
                     .onGloballyPositioned { coords ->
                         val edgeX = if (callout.alignLeft) {
                             coords.positionInParent().x + coords.size.width.toFloat()

@@ -24,6 +24,10 @@
 -keep class com.google.mlkit.vision.barcode.** { *; }
 -dontwarn com.google.mlkit.**
 
+# Keep Google Filament native JNI bindings
+-keep class com.google.android.filament.** { *; }
+-dontwarn com.google.android.filament.**
+
 # Preserve Compose metadata and line numbers for readable crash reports
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile

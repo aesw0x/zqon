@@ -10,12 +10,14 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aeswox.frostedjelly.core.components.FrostedActivityTimelineChart
@@ -39,13 +43,19 @@ import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.FrostedHapticType
 import com.aeswox.frostedjelly.core.motion.FrostedNumberPopInText
 import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
+import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
+import com.aeswox.zqon.data.SleepOnsetLatency
+import com.aeswox.zqon.data.SleepRestedFeeling
 import com.aeswox.zqon.data.SleepState
+import com.aeswox.zqon.data.SleepWakeUps
+import com.aeswox.zqon.data.computeSleepScore
 import com.aeswox.zqon.data.formatClock12h
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
 import com.aeswox.zqon.ui.components.ZyqonBarSegment
 import com.aeswox.zqon.ui.components.ZyqonCompactActionPill
 import com.aeswox.zqon.ui.components.ZyqonContentMaxWidth
+import com.aeswox.zqon.ui.components.ZyqonFilterChip
 import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonInteractiveCard
@@ -317,25 +327,54 @@ fun SleepTrackingScreen(
                 var wakeTimeMin by remember(sleep.wakeTime) {
                     mutableIntStateOf(parseClockLabelToMinutes(sleep.wakeTime, 6 * 60 + 45))
                 }
-                var quality by remember {
-                    mutableIntStateOf(if (sleep.score > 0) sleep.score else 80)
+                var restedFeeling by remember { mutableStateOf(SleepRestedFeeling.Okay) }
+                var wakeUps by remember { mutableStateOf(SleepWakeUps.None) }
+                var onsetLatency by remember { mutableStateOf(SleepOnsetLatency.Normal) }
+
+                val computedDurationMin = (wakeTimeMin - bedtimeMin + 1440) % 1440
+                val isDurationValid = computedDurationMin in 60..960
+                val windDownMin = remember(sleep.windDownTime) {
+                    parseClockLabelToMinutes(sleep.windDownTime, 22 * 60 + 30)
                 }
-                val computedDurationMin = ((wakeTimeMin - bedtimeMin + 1440) % 1440).let {
-                    if (it == 0) 480 else it
+                val estimate = remember(
+                    computedDurationMin,
+                    sleep.targetMinutes,
+                    bedtimeMin,
+                    windDownMin,
+                    restedFeeling,
+                    wakeUps,
+                    onsetLatency,
+                ) {
+                    computeSleepScore(
+                        durationMinutes = computedDurationMin,
+                        targetMinutes = sleep.targetMinutes,
+                        bedtimeMinutesOfDay = bedtimeMin,
+                        windDownMinutesOfDay = windDownMin,
+                        feeling = restedFeeling,
+                        wakeUps = wakeUps,
+                        onset = onsetLatency,
+                    )
                 }
                 val bedtimeLabel = formatClock12h(bedtimeMin / 60, bedtimeMin % 60)
                 val wakeLabel = formatClock12h(wakeTimeMin / 60, wakeTimeMin % 60)
                 val computedDurText = "${computedDurationMin / 60}h ${(computedDurationMin % 60).toString().padStart(2, '0')}m"
+                val durationSubtitle = if (isDurationValid) {
+                    "$computedDurText ($bedtimeLabel – $wakeLabel)"
+                } else {
+                    "Choose a sleep duration between 1h and 16h"
+                }
                 val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
 
                 ZyqonSheetContainer(
                     title = "Log Sleep",
-                    subtitle = "$computedDurText ($bedtimeLabel – $wakeLabel)",
-                    primaryActionText = "Save Sleep Log",
+                    subtitle = durationSubtitle,
+                    primaryActionText = if (isDurationValid) "Save Sleep · ${estimate.score}%" else "Save Sleep Log",
                     primaryActionTestTag = "sleep_save_log_button",
+                    primaryActionEnabled = isDurationValid,
                     primaryActionHaptic = FrostedHapticType.Confirm,
                     onPrimaryAction = {
-                        onLogSleep(computedDurationMin, quality, bedtimeLabel, wakeLabel)
+                        if (!isDurationValid) return@ZyqonSheetContainer
+                        onLogSleep(computedDurationMin, estimate.score, bedtimeLabel, wakeLabel)
                         activeSheet = null
                     },
                 ) {
@@ -355,16 +394,67 @@ fun SleepTrackingScreen(
                         onIncrement = { wakeTimeMin = (wakeTimeMin + 15) % 1440 },
                     )
                     HorizontalDivider(thickness = 1.dp, color = dividerColor)
-                    ZyqonStepperRow(
-                        label = "Sleep Score",
-                        valueText = "$quality%",
-                        canDecrement = quality > 40,
-                        canIncrement = quality < 100,
-                        onDecrement = { quality = (quality - 5).coerceAtLeast(40) },
-                        onIncrement = { quality = (quality + 5).coerceAtMost(100) },
-                        directInputText = quality.toString(),
-                        onDirectInput = { it.toIntOrNull()?.let { q -> quality = q.coerceIn(40, 100) } },
+                    SleepQuestionChipGroup(
+                        question = "How rested do you feel?",
+                        options = SleepRestedFeeling.entries,
+                        selectedOption = restedFeeling,
+                        labelOf = { it.label },
+                        testTagPrefix = "sleep_feeling",
+                        onSelect = { restedFeeling = it },
                     )
+                    SleepQuestionChipGroup(
+                        question = "Woke up during the night?",
+                        options = SleepWakeUps.entries,
+                        selectedOption = wakeUps,
+                        labelOf = { it.label },
+                        testTagPrefix = "sleep_wakeups",
+                        onSelect = { wakeUps = it },
+                    )
+                    SleepQuestionChipGroup(
+                        question = "Time to fall asleep?",
+                        options = SleepOnsetLatency.entries,
+                        selectedOption = onsetLatency,
+                        labelOf = { it.label },
+                        testTagPrefix = "sleep_onset",
+                        onSelect = { onsetLatency = it },
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f))
+                            .padding(FrostedSpacing.md)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "Estimated sleep score ${estimate.score} percent, ${estimate.ratingLabel}. ${estimate.summary}"
+                            }
+                            .testTag("sleep_estimated_score_card"),
+                        horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.md),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = "Estimated score · ${estimate.ratingLabel}",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = estimate.summary,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        FrostedNumberPopInText(
+                            value = "${estimate.score}%",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
                 }
             }
 
@@ -402,6 +492,44 @@ fun SleepTrackingScreen(
                         onIncrement = { windDownMin = (windDownMin + 15) % 1440 },
                     )
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun <T> SleepQuestionChipGroup(
+    question: String,
+    options: List<T>,
+    selectedOption: T,
+    labelOf: (T) -> String,
+    testTagPrefix: String,
+    onSelect: (T) -> Unit,
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+    ) {
+        Text(
+            text = question,
+            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+            verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+        ) {
+            options.forEach { option ->
+                val label = labelOf(option)
+                ZyqonFilterChip(
+                    label = label,
+                    selected = option == selectedOption,
+                    onClick = { onSelect(option) },
+                    modifier = Modifier
+                        .heightIn(min = FrostedSize.minimumTouchTarget)
+                        .testTag("${testTagPrefix}_$option"),
+                )
             }
         }
     }

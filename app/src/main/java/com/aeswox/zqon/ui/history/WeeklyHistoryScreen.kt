@@ -131,9 +131,9 @@ fun WeeklyHistoryScreen(
     ) -> Unit = { _, _, _, _, _, _, _ -> },
     onDeleteLog: (String) -> Unit = {},
     modifier: Modifier = Modifier,
+    today: LocalDate = LocalDate.now(),
 ) {
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val today = remember { LocalDate.now() }
     val weekRanges = remember(today, firstDayOfWeek) { buildWeekRanges(today, firstDayOfWeek) }
     var selectedWeekIndex by rememberSaveable { mutableIntStateOf(0) }
     var selectedDate by rememberSaveable { mutableStateOf(today) }
@@ -160,12 +160,17 @@ fun WeeklyHistoryScreen(
         }
     }
 
-    val rangeLabel = remember(selectedWeekIndex, selectedDate, useCalendarWeekFilter, weekRanges, firstDayOfWeek) {
+    val rangeLabel = remember(history, selectedWeekIndex, selectedDate, useCalendarWeekFilter, weekRanges, firstDayOfWeek) {
         if (useCalendarWeekFilter) {
             val fmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-            val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(firstDayOfWeek))
-            val weekEnd = weekStart.plusDays(6)
-            "Week of ${weekStart.format(fmt)} – ${weekEnd.format(fmt)}"
+            val hasExactDateLogs = history.any { it.parsedDate() == selectedDate }
+            if (hasExactDateLogs) {
+                selectedDate.format(fmt)
+            } else {
+                val weekStart = selectedDate.with(TemporalAdjusters.previousOrSame(firstDayOfWeek))
+                val weekEnd = weekStart.plusDays(6)
+                "Week of ${weekStart.format(fmt)} – ${weekEnd.format(fmt)}"
+            }
         } else {
             weekRanges[selectedWeekIndex].second
         }

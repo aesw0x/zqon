@@ -123,6 +123,7 @@ fun SettingsScreen(
     onToggleReduceMotion: (Boolean) -> Unit = {},
     onToggleWorkoutReminders: (Boolean) -> Unit,
     onToggleWeeklySummary: (Boolean) -> Unit,
+    onToggleMealReminders: (Boolean) -> Unit = {},
     onToggleHydrationReminders: (Boolean) -> Unit = {},
     onSelectHydrationIntervalHours: (Int) -> Unit = {},
     hasStepSensor: Boolean = true,
@@ -134,7 +135,8 @@ fun SettingsScreen(
     onExportWorkoutsCsv: () -> Unit = {},
     onExportNutritionCsv: () -> Unit = {},
     onReplayOnboarding: () -> Unit = {},
-    onCheckForUpdates: () -> Unit = {},
+    onCheckForUpdates: (() -> Unit)? = null,
+    privacyPolicyUrl: String = "https://aesw0x.github.io/app-privacy-policies/zqon/",
     onResetLocalData: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -650,6 +652,15 @@ fun SettingsScreen(
                             )
                             HorizontalDivider(thickness = 1.dp, color = dividerColor)
                             ZyqonPreferenceToggleRow(
+                                title = "Meal Reminders",
+                                subtitle = "Breakfast, lunch & dinner nudges if not logged yet",
+                                icon = ZyqonIcons.Restaurant,
+                                checked = preferences.mealReminders,
+                                onCheckedChange = onToggleMealReminders,
+                                switchTestTag = "settings_meal_reminders_switch",
+                            )
+                            HorizontalDivider(thickness = 1.dp, color = dividerColor)
+                            ZyqonPreferenceToggleRow(
                                 title = "Hydration Reminders",
                                 subtitle = "Gentle water check while behind daily goal",
                                 icon = ZyqonIcons.WaterDrop,
@@ -843,8 +854,9 @@ fun SettingsScreen(
                                     text = "${appState.exerciseLibrary.size} exercises · ${appState.food.catalog.size} foods",
                                 )
                             }
+                            val aboutContext = androidx.compose.ui.platform.LocalContext.current
                             Text(
-                                text = "Local-first storage on your device. Optional lookups use Google Health Connect (only data you approve) and Open Food Facts when you scan or search packaged foods.",
+                                text = "Local-first storage on your device. Optional lookups use Google Health Connect (only data you approve) and Open Food Facts when you scan or search packaged foods. General fitness & wellness only — not a medical device.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -854,13 +866,37 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(vertical = FrostedSpacing.xs),
                             )
                             ZyqonPreferenceBadgeRow(
-                                title = "Check for Updates",
-                                subtitle = "Fetch latest release from GitHub",
-                                icon = ZyqonIcons.Bolt,
-                                badgeText = "Check",
-                                onClick = onCheckForUpdates,
-                                modifier = Modifier.testTag("settings_check_updates_row"),
+                                title = "Privacy Policy",
+                                subtitle = "View data & Health Connect disclosures",
+                                icon = ZyqonIcons.CheckCircle,
+                                badgeText = "Open",
+                                onClick = {
+                                    runCatching {
+                                        aboutContext.startActivity(
+                                            android.content.Intent(
+                                                android.content.Intent.ACTION_VIEW,
+                                                android.net.Uri.parse(privacyPolicyUrl),
+                                            ),
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("settings_privacy_policy_row"),
                             )
+                            if (onCheckForUpdates != null) {
+                                HorizontalDivider(
+                                    thickness = 1.dp,
+                                    color = dividerColor,
+                                    modifier = Modifier.padding(vertical = FrostedSpacing.xs),
+                                )
+                                ZyqonPreferenceBadgeRow(
+                                    title = "Check for Updates",
+                                    subtitle = "Fetch latest release from GitHub",
+                                    icon = ZyqonIcons.Bolt,
+                                    badgeText = "Check",
+                                    onClick = onCheckForUpdates,
+                                    modifier = Modifier.testTag("settings_check_updates_row"),
+                                )
+                            }
                         }
                     }
                 }

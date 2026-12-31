@@ -65,7 +65,7 @@ class PermissionsRationaleActivity : ComponentActivity() {
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "zqon stores your workouts, nutrition, hydration, sleep, and body metrics locally on your device. Nothing is sent to any external server.",
+                            text = "zqon stores your workouts, nutrition, hydration, sleep, and body metrics locally on your device. Nothing is sent to any external server. General fitness & wellness tracking only — not a medical device.",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

@@ -54,7 +54,13 @@ import com.aeswox.frostedjelly.core.theme.FrostedRadius
 import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.data.ExerciseDefinition
+import com.aeswox.zqon.data.ExerciseTrackingMode
 import com.aeswox.zqon.data.PlannedExercise
+import com.aeswox.zqon.data.computeSupersetLabels
+import com.aeswox.zqon.data.normalizeSupersetGroups
+import com.aeswox.zqon.data.supersetGroupIndicesAt
+import com.aeswox.zqon.data.toggleSupersetLinkBetween
+import com.aeswox.zqon.data.unlinkFromSuperset
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
 import com.aeswox.zqon.ui.components.ZyqonContentMaxWidth
 import com.aeswox.zqon.ui.components.ZyqonFilterChip
@@ -288,8 +294,13 @@ fun CreateWorkoutScreen(
                                     )
                                 } else {
                                     val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                                    val supersetLabels = remember(draft.exercises) { computeSupersetLabels(draft.exercises) }
                                     Column {
                                         draft.exercises.forEachIndexed { index, ex ->
+                                            val ssLabel = supersetLabels[ex.id]
+                                            val linkedToNext = index < draft.exercises.lastIndex &&
+                                                ex.supersetGroupId != null &&
+                                                ex.supersetGroupId == draft.exercises[index + 1].supersetGroupId
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -304,13 +315,32 @@ fun CreateWorkoutScreen(
                                                 horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.sm),
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = ex.name,
-                                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                                        color = MaterialTheme.colorScheme.onSurface,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                                                    ) {
+                                                        if (ssLabel != null) {
+                                                            Text(
+                                                                text = ssLabel,
+                                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    fontFeatureSettings = "tnum",
+                                                                ),
+                                                                color = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier
+                                                                    .clip(RoundedCornerShape(6.dp))
+                                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = ex.name,
+                                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                        )
+                                                    }
                                                     Text(
                                                         text = ex.formattedDetail(useMetricUnits),
                                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -340,7 +370,15 @@ fun CreateWorkoutScreen(
                                                 }
                                             }
                                             if (index < draft.exercises.lastIndex) {
-                                                HorizontalDivider(thickness = 1.dp, color = dividerColor)
+                                                HorizontalDivider(
+                                                    thickness = 1.dp,
+                                                    color = if (linkedToNext) {
+                                                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.04f)
+                                                    } else {
+                                                        dividerColor
+                                                    },
+                                                    modifier = if (linkedToNext) Modifier.padding(start = 32.dp) else Modifier,
+                                                )
                                             }
                                         }
                                     }
@@ -423,9 +461,11 @@ fun CreateWorkoutScreen(
             onConfirm = { updated ->
                 onUpdateDraft(
                     draft.copy(
-                        exercises = draft.exercises.map { item ->
-                            if (item.id == updated.id) updated else item
-                        },
+                        exercises = normalizeSupersetGroups(
+                            draft.exercises.map { item ->
+                                if (item.id == updated.id) updated else item
+                            },
+                        ),
                     ),
                 )
                 editingPlanned = null
@@ -450,6 +490,34 @@ fun CreateWorkoutScreen(
                     editingPlanned = ex
                 },
             )
+            val nextIsSetsReps = idx in 0 until draft.exercises.lastIndex &&
+                ex.trackingMode == ExerciseTrackingMode.SetsReps &&
+                draft.exercises[idx + 1].trackingMode == ExerciseTrackingMode.SetsReps
+            val isLinkedWithNext = nextIsSetsReps &&
+                ex.supersetGroupId != null &&
+                ex.supersetGroupId == draft.exercises[idx + 1].supersetGroupId
+            if (nextIsSetsReps) {
+                val nextEx = draft.exercises[idx + 1]
+                ZyqonSecondaryPillButton(
+                    text = if (isLinkedWithNext) "Unlink superset" else "Superset with ${nextEx.name}",
+                    leadingIcon = ZyqonIcons.SwapHoriz,
+                    onClick = {
+                        onUpdateDraft(draft.copy(exercises = toggleSupersetLinkBetween(draft.exercises, idx)))
+                        actionExerciseId = null
+                    },
+                    modifier = Modifier.testTag("create_workout_toggle_superset"),
+                )
+            }
+            if (idx >= 0 && supersetGroupIndicesAt(draft.exercises, idx).isNotEmpty() && !isLinkedWithNext) {
+                ZyqonSecondaryPillButton(
+                    text = "Unlink from superset",
+                    leadingIcon = ZyqonIcons.Close,
+                    onClick = {
+                        onUpdateDraft(draft.copy(exercises = unlinkFromSuperset(draft.exercises, idx)))
+                        actionExerciseId = null
+                    },
+                )
+            }
             if (idx > 0) {
                 ZyqonSecondaryPillButton(
                     text = "Move up",
@@ -458,7 +526,7 @@ fun CreateWorkoutScreen(
                         val mutable = draft.exercises.toMutableList()
                         val item = mutable.removeAt(idx)
                         mutable.add(idx - 1, item)
-                        onUpdateDraft(draft.copy(exercises = mutable))
+                        onUpdateDraft(draft.copy(exercises = normalizeSupersetGroups(mutable)))
                         actionExerciseId = null
                     },
                 )
@@ -471,7 +539,7 @@ fun CreateWorkoutScreen(
                         val mutable = draft.exercises.toMutableList()
                         val item = mutable.removeAt(idx)
                         mutable.add(idx + 1, item)
-                        onUpdateDraft(draft.copy(exercises = mutable))
+                        onUpdateDraft(draft.copy(exercises = normalizeSupersetGroups(mutable)))
                         actionExerciseId = null
                     },
                 )
@@ -481,7 +549,7 @@ fun CreateWorkoutScreen(
                 leadingIcon = ZyqonIcons.Delete,
                 destructive = true,
                 onClick = {
-                    val nextExercises = draft.exercises.filterNot { it.id == ex.id }
+                    val nextExercises = normalizeSupersetGroups(draft.exercises.filterNot { it.id == ex.id })
                     val nextMuscles = if (!draft.musclesManuallyEdited && library.isNotEmpty()) {
                         ZyqonMuscleCatalog.mapToRoutineTargetMuscles(nextExercises, library)
                     } else {

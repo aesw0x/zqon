@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -47,15 +48,20 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.aeswox.frostedjelly.core.components.FrostedModalSheet
 import com.aeswox.frostedjelly.core.components.FrostedMorphingMenuItem
-import com.aeswox.frostedjelly.core.components.FrostedMorphingOverflowMenu
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.jellyClick
 import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
 import com.aeswox.frostedjelly.core.theme.FrostedRadius
+import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.data.BodyVisualStyle
 import com.aeswox.zqon.data.ExerciseDefinition
+import com.aeswox.zqon.data.PlannedExercise
+import com.aeswox.zqon.data.PriorityMuscleGroup
 import com.aeswox.zqon.data.WorkoutRoutine
+import com.aeswox.zqon.data.computeSupersetLabels
+import com.aeswox.zqon.data.estimateRoutineDurationMinutes
+import com.aeswox.zqon.data.trimRoutineForExpressDuration
 import com.aeswox.zqon.ui.components.AthleteGender
 import com.aeswox.zqon.ui.components.AthletePose
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
@@ -63,16 +69,20 @@ import com.aeswox.zqon.ui.components.ZyqonBodyVisual
 import com.aeswox.zqon.ui.components.ZyqonCircleIconButton
 import com.aeswox.zqon.ui.components.ZyqonCompactActionPill
 import com.aeswox.zqon.ui.components.ZyqonContentMaxWidth
+import com.aeswox.zqon.ui.components.ZyqonFloatingOverflowOverlay
 import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonMuscleCatalog
 import com.aeswox.zqon.ui.components.ZyqonPrimaryActionButton
 import com.aeswox.zqon.ui.components.ZyqonSecondaryPillButton
 import com.aeswox.zqon.ui.components.ZyqonSectionEyebrow
+import com.aeswox.zqon.ui.components.ZyqonSegmentedToggle
 import com.aeswox.zqon.ui.components.ZyqonSheetContainer
 import com.aeswox.zqon.ui.components.ZyqonSubscreenHeader
 import com.aeswox.zqon.ui.components.isLandscapeTwoPane
 import com.aeswox.zqon.ui.motion.ZyqonMotion
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
@@ -88,26 +98,55 @@ fun WorkoutDetailScreen(
     onStartWorkout: () -> Unit,
     onDeleteWorkout: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
+    priorityMuscles: Set<PriorityMuscleGroup> = emptySet(),
+    onStartWorkoutWithExercises: ((List<PlannedExercise>) -> Unit)? = null,
 ) {
-    val activations = remember(routine, exerciseLookup) {
-        ZyqonMuscleCatalog.activationsForRoutine(routine, exerciseLookup)
+    val expressExercises = remember(routine.exercises, priorityMuscles, exerciseLookup) {
+        if (routine.durationMinutes > 25 && routine.exercises.size >= 3) {
+            trimRoutineForExpressDuration(routine.exercises, 20, priorityMuscles, exerciseLookup)
+        } else {
+            routine.exercises
+        }
     }
-    val (primaryMuscles, secondaryMuscles) = remember(routine, exerciseLookup) {
-        ZyqonMuscleCatalog.musclesForRoutine(routine, exerciseLookup)
+    val expressDuration = remember(expressExercises) {
+        estimateRoutineDurationMinutes(expressExercises)
+    }
+    val supportsExpress = routine.durationMinutes > 25 &&
+        routine.exercises.size >= 3 &&
+        expressDuration in 1 until routine.durationMinutes
+    var expressMode by rememberSaveable(routine.id) { mutableStateOf(false) }
+    val displayedExercises = if (supportsExpress && expressMode) expressExercises else routine.exercises
+    val displayedDuration = if (supportsExpress && expressMode) expressDuration else routine.durationMinutes
+    val effectiveRoutine = remember(routine, displayedExercises, displayedDuration) {
+        routine.copy(exercises = displayedExercises, durationMinutes = displayedDuration)
+    }
+    val activations = remember(effectiveRoutine, exerciseLookup) {
+        ZyqonMuscleCatalog.activationsForRoutine(effectiveRoutine, exerciseLookup)
+    }
+    val (primaryMuscles, secondaryMuscles) = remember(effectiveRoutine, exerciseLookup) {
+        ZyqonMuscleCatalog.musclesForRoutine(effectiveRoutine, exerciseLookup)
     }
     var pose by rememberSaveable(routine.id) {
         mutableStateOf(ZyqonMuscleCatalog.preferredPoseForMuscles(primaryMuscles))
     }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    val detailHazeState = remember { HazeState() }
+    val hasOverflowMenu = routine.isCustom && onDeleteWorkout != null
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .testTag("workout_detail_screen"),
     ) {
-        ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = detailHazeState)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
 
-        BoxWithConstraints(
+            BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding(),
@@ -120,24 +159,8 @@ fun WorkoutDetailScreen(
                     title = routine.title,
                     onBack = onBack,
                     trailing = {
-                        if (routine.isCustom && onDeleteWorkout != null) {
-                            FrostedMorphingOverflowMenu(
-                                items = listOf(
-                                    FrostedMorphingMenuItem(
-                                        label = "Edit Workout",
-                                        icon = ZyqonIcons.Edit,
-                                        onClick = onEditWorkout,
-                                    ),
-                                    FrostedMorphingMenuItem(
-                                        label = "Delete Workout",
-                                        icon = ZyqonIcons.Delete,
-                                        destructive = true,
-                                        onClick = { showDeleteConfirm = true },
-                                    ),
-                                ),
-                                contentDescription = "Workout options",
-                                modifier = Modifier.testTag("workout_detail_more_button"),
-                            )
+                        if (hasOverflowMenu) {
+                            Spacer(modifier = Modifier.size(FrostedSize.minimumTouchTarget))
                         } else {
                             ZyqonCircleIconButton(
                                 icon = ZyqonIcons.Edit,
@@ -198,13 +221,13 @@ fun WorkoutDetailScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         DetailStatColumn(
-                            value = "${routine.durationMinutes} min",
+                            value = "$displayedDuration min",
                             label = "Duration",
                             emphasized = true,
                             modifier = Modifier.weight(1f),
                         )
                         DetailStatColumn(
-                            value = "${routine.exercises.size}",
+                            value = "${displayedExercises.size}",
                             label = "Exercises",
                             modifier = Modifier.weight(1f),
                         )
@@ -271,7 +294,15 @@ fun WorkoutDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
                 ) {
-                    ZyqonSectionEyebrow(text = "Exercises (${routine.exercises.size})")
+                    if (supportsExpress) {
+                        ZyqonSegmentedToggle(
+                            options = listOf("Full (${routine.durationMinutes}m)", "Express (${expressDuration}m)"),
+                            selectedIndex = if (expressMode) 1 else 0,
+                            onSelected = { idx -> expressMode = idx == 1 },
+                            modifier = Modifier.testTag("workout_detail_express_toggle"),
+                        )
+                    }
+                    ZyqonSectionEyebrow(text = "Exercises (${displayedExercises.size})")
                     FrostedQuietCard(
                         modifier = Modifier.fillMaxWidth(),
                         contentPadding = PaddingValues(
@@ -280,7 +311,7 @@ fun WorkoutDetailScreen(
                         ),
                     ) {
                         val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                        if (routine.exercises.isEmpty()) {
+                        if (displayedExercises.isEmpty()) {
                             Text(
                                 text = "No exercises added to this workout yet. Edit this workout to add movements.",
                                 style = MaterialTheme.typography.bodyMedium,
@@ -291,7 +322,9 @@ fun WorkoutDetailScreen(
                                 ),
                             )
                         } else {
-                            routine.exercises.forEachIndexed { index, exercise ->
+                            val supersetLabels = remember(displayedExercises) { computeSupersetLabels(displayedExercises) }
+                            displayedExercises.forEachIndexed { index, exercise ->
+                            val ssLabel = supersetLabels[exercise.id]
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -329,13 +362,32 @@ fun WorkoutDetailScreen(
                                     exercise.formattedDetail(useMetricUnits)
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = exercise.name,
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                                    ) {
+                                        if (ssLabel != null) {
+                                            Text(
+                                                text = ssLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFeatureSettings = "tnum",
+                                                ),
+                                                color = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            )
+                                        }
+                                        Text(
+                                            text = exercise.name,
+                                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
                                     Text(
                                         text = subtitleText,
                                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -351,7 +403,7 @@ fun WorkoutDetailScreen(
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
-                            if (index < routine.exercises.lastIndex) {
+                            if (index < displayedExercises.lastIndex) {
                                 HorizontalDivider(thickness = 1.dp, color = dividerColor)
                             }
                         }
@@ -371,10 +423,16 @@ fun WorkoutDetailScreen(
                         )
                     }
                     ZyqonPrimaryActionButton(
-                        text = "Start Workout",
+                        text = if (supportsExpress && expressMode) "Start Express (${expressDuration}m)" else "Start Workout",
                         leadingIcon = ZyqonIcons.Play,
-                        onClick = onStartWorkout,
-                        enabled = routine.exercises.isNotEmpty(),
+                        onClick = {
+                            if (onStartWorkoutWithExercises != null) {
+                                onStartWorkoutWithExercises(displayedExercises)
+                            } else {
+                                onStartWorkout()
+                            }
+                        },
+                        enabled = displayedExercises.isNotEmpty(),
                         applyNavBarPadding = true,
                         modifier = Modifier.testTag("workout_detail_start_button"),
                     )
@@ -535,6 +593,30 @@ fun WorkoutDetailScreen(
                     }
                 }
             }
+        }
+        }
+
+        if (hasOverflowMenu) {
+            ZyqonFloatingOverflowOverlay(
+                items = listOf(
+                    FrostedMorphingMenuItem(
+                        label = "Edit Workout",
+                        icon = ZyqonIcons.Edit,
+                        onClick = onEditWorkout,
+                    ),
+                    FrostedMorphingMenuItem(
+                        label = "Delete Workout",
+                        icon = ZyqonIcons.Delete,
+                        destructive = true,
+                        onClick = { showDeleteConfirm = true },
+                    ),
+                ),
+                hazeState = detailHazeState,
+                topPadding = FrostedSpacing.sm,
+                maxWidth = Dp.Unspecified,
+                contentDescription = "Workout options",
+                testTag = "workout_detail_more_button",
+            )
         }
     }
 

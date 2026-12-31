@@ -64,9 +64,12 @@ import com.aeswox.frostedjelly.core.theme.FrostedRadius
 import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.data.ExerciseDefinition
+import com.aeswox.zqon.data.ExerciseTrackingMode
 import com.aeswox.zqon.data.PlannedExercise
 import com.aeswox.zqon.data.WeeklyPlanPreset
 import com.aeswox.zqon.data.WeeklySplitDay
+import com.aeswox.zqon.data.computeSupersetLabels
+import com.aeswox.zqon.data.supersetGroupIndicesAt
 import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
 import com.aeswox.zqon.ui.components.ZyqonCircleIconButton
 import com.aeswox.zqon.ui.components.ZyqonCompactActionPill
@@ -88,6 +91,7 @@ private sealed interface PlannerSheet {
     data object Presets : PlannerSheet
     data class SavePreset(
         val applyAfterSave: WeeklyPlanPreset? = null,
+        val syncWeeklyGoalAfterSave: Boolean = false,
     ) : PlannerSheet
     data class ConfirmApplyPreset(val preset: WeeklyPlanPreset) : PlannerSheet
     data class ConfirmDeletePreset(val preset: WeeklyPlanPreset) : PlannerSheet
@@ -101,7 +105,7 @@ fun WeeklyPlannerScreen(
     useMetricUnits: Boolean,
     onBack: () -> Unit,
     onAddExerciseToDay: (String) -> Unit,
-    onExerciseClick: (String) -> Unit,
+    onExerciseClick: (dayKey: String, exerciseId: String) -> Unit,
     onMoveExercise: (dayKey: String, fromIndex: Int, toIndex: Int) -> Unit,
     onRemoveExercise: (dayKey: String, plannedId: String) -> Unit,
     onStartDay: (WeeklySplitDay) -> Unit,
@@ -111,12 +115,15 @@ fun WeeklyPlannerScreen(
     defaultRestSeconds: Int = 60,
     weightStepKg: Double = 2.5,
     onUpdateExercise: (dayKey: String, updated: PlannedExercise) -> Unit = { _, _ -> },
+    onToggleSupersetWithNext: ((dayKey: String, index: Int) -> Unit)? = null,
+    onUnlinkSuperset: ((dayKey: String, index: Int) -> Unit)? = null,
     weeklyPresets: List<WeeklyPlanPreset> = emptyList(),
     activeWeeklyPresetId: String? = null,
     onSaveWeekAsPreset: (name: String, description: String) -> Unit = { _, _ -> },
     onUpdateWeeklyPreset: (presetId: String, name: String?, description: String?) -> Unit = { _, _, _ -> },
     onApplyWeeklyPreset: (presetId: String, syncWeeklyGoal: Boolean) -> Unit = { _, _ -> },
     onDeleteWeeklyPreset: (presetId: String) -> Unit = {},
+    presetMatchesSplit: ((WeeklyPlanPreset) -> Boolean)? = null,
 ) {
     var selectedDayKey by rememberSaveable { mutableStateOf(initialDayKey) }
     val selectedDay = days.firstOrNull { it.key == selectedDayKey } ?: days.first()
@@ -124,8 +131,8 @@ fun WeeklyPlannerScreen(
     val activePreset = remember(weeklyPresets, activeWeeklyPresetId) {
         weeklyPresets.firstOrNull { it.id == activeWeeklyPresetId }
     }
-    val hasUnsavedChanges = remember(activePreset, days) {
-        activePreset == null || !activePreset.matchesSplit(days)
+    val hasUnsavedChanges = remember(activePreset, days, presetMatchesSplit) {
+        activePreset == null || !(presetMatchesSplit?.invoke(activePreset) ?: activePreset.matchesSplit(days))
     }
     val reducedMotion = rememberFrostedReducedMotion()
     val listState = rememberLazyListState()
@@ -243,7 +250,7 @@ fun WeeklyPlannerScreen(
                                 day = day,
                                 useMetricUnits = useMetricUnits,
                                 onEditDay = { openRootSheet(PlannerSheet.EditDay) },
-                                onExerciseClick = onExerciseClick,
+                                onExerciseClick = { exId -> onExerciseClick(day.key, exId) },
                                 onEditExercise = { planned -> openRootSheet(PlannerSheet.EditExercise(planned)) },
                                 onAddExercise = { onAddExerciseToDay(day.key) },
                             )
@@ -435,15 +442,25 @@ fun WeeklyPlannerScreen(
                     )
                 }
                 val currentIdx = selectedDay.exercises.indexOfFirst { it.id == planned.id }
+                val livePlanned = selectedDay.exercises.getOrNull(currentIdx) ?: planned
                 ZyqonExerciseConfigSheetContent(
                     exercise = def,
-                    initialPlanned = planned,
+                    initialPlanned = livePlanned,
                     defaultRestSeconds = defaultRestSeconds,
                     weightStepKg = weightStepKg,
                     useMetricUnits = useMetricUnits,
                     confirmLabel = "Save Changes",
                     onConfirm = { updated ->
-                        onUpdateExercise(selectedDay.key, updated)
+                        onUpdateExercise(
+                            selectedDay.key,
+                            updated.copy(
+                                supersetGroupId = if (updated.trackingMode == ExerciseTrackingMode.SetsReps) {
+                                    livePlanned.supersetGroupId
+                                } else {
+                                    null
+                                },
+                            ),
+                        )
                         closeSheets()
                     },
                     extraActions = {
@@ -481,6 +498,32 @@ fun WeeklyPlannerScreen(
                                             onMoveExercise(selectedDay.key, currentIdx, currentIdx + 1)
                                         },
                                         modifier = Modifier.testTag("planner_sheet_move_down"),
+                                    )
+                                }
+                                val nextIsSetsReps = currentIdx in 0 until selectedDay.exercises.lastIndex &&
+                                    livePlanned.trackingMode == ExerciseTrackingMode.SetsReps &&
+                                    selectedDay.exercises[currentIdx + 1].trackingMode == ExerciseTrackingMode.SetsReps
+                                val linkedWithNext = nextIsSetsReps &&
+                                    livePlanned.supersetGroupId != null &&
+                                    livePlanned.supersetGroupId == selectedDay.exercises[currentIdx + 1].supersetGroupId
+                                if (nextIsSetsReps && onToggleSupersetWithNext != null) {
+                                    ZyqonCompactActionPill(
+                                        label = if (linkedWithNext) "Unlink superset" else "Superset with next",
+                                        icon = ZyqonIcons.SwapHoriz,
+                                        onClick = { onToggleSupersetWithNext(selectedDay.key, currentIdx) },
+                                        modifier = Modifier.testTag("planner_sheet_toggle_superset"),
+                                    )
+                                }
+                                if (currentIdx >= 0 &&
+                                    supersetGroupIndicesAt(selectedDay.exercises, currentIdx).isNotEmpty() &&
+                                    !linkedWithNext &&
+                                    onUnlinkSuperset != null
+                                ) {
+                                    ZyqonCompactActionPill(
+                                        label = "Unlink superset",
+                                        icon = ZyqonIcons.Close,
+                                        onClick = { onUnlinkSuperset(selectedDay.key, currentIdx) },
+                                        modifier = Modifier.testTag("planner_sheet_unlink_superset"),
                                     )
                                 }
                                 ZyqonCompactActionPill(
@@ -627,7 +670,7 @@ fun WeeklyPlannerScreen(
                             onSaveWeekAsPreset(nameDraft.trim(), noteDraft.trim())
                             val targetPreset = sheet.applyAfterSave
                             if (targetPreset != null) {
-                                onApplyWeeklyPreset(targetPreset.id, false)
+                                onApplyWeeklyPreset(targetPreset.id, sheet.syncWeeklyGoalAfterSave)
                                 closeSheets()
                             } else {
                                 popSheet()
@@ -704,7 +747,14 @@ fun WeeklyPlannerScreen(
                         ZyqonSecondaryPillButton(
                             text = "Save Current Week First",
                             leadingIcon = ZyqonIcons.BookmarkOutlined,
-                            onClick = { pushSheet(PlannerSheet.SavePreset(applyAfterSave = preset)) },
+                            onClick = {
+                                pushSheet(
+                                    PlannerSheet.SavePreset(
+                                        applyAfterSave = preset,
+                                        syncWeeklyGoalAfterSave = syncGoal,
+                                    ),
+                                )
+                            },
                         )
                     }
 
@@ -967,11 +1017,13 @@ private fun SelectedDayRoutineCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             } else {
+                val supersetLabels = remember(day.exercises) { computeSupersetLabels(day.exercises) }
                 Column {
                     day.exercises.forEachIndexed { index, exercise ->
                         PlannedExerciseRow(
                             exercise = exercise,
                             useMetricUnits = useMetricUnits,
+                            supersetLabel = supersetLabels[exercise.id],
                             onClick = { onExerciseClick(exercise.exerciseId) },
                             onEdit = { onEditExercise(exercise) },
                         )
@@ -998,6 +1050,7 @@ private fun PlannedExerciseRow(
     useMetricUnits: Boolean,
     onClick: () -> Unit,
     onEdit: () -> Unit,
+    supersetLabel: String? = null,
 ) {
     Row(
         modifier = Modifier
@@ -1031,13 +1084,32 @@ private fun PlannedExerciseRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Text(
-                text = exercise.name,
-                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+            ) {
+                if (supersetLabel != null) {
+                    Text(
+                        text = supersetLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                    )
+                }
+                Text(
+                    text = exercise.name,
+                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Text(
                 text = exercise.formattedDetail(useMetricUnits),
                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),

@@ -98,4 +98,12 @@
     <string name="muscle_targets_eyebrow">Weekly Goals</string>
     <string name="muscle_targets_weekly_volume">Weekly Volume</string>
     <string name="muscle_targets_goal_met">Goal met</string>
+
+    <!-- Home Screen Widget -->
+    <string name="widget_home_label">zqon Today</string>
+    <string name="widget_home_description">Today\'s workout, streak, calories, water, and 1-tap logging</string>
+    <string name="widget_label_calories">Calories</string>
+    <string name="widget_label_water">Water</string>
+    <string name="widget_label_steps">Steps</string>
+    <string name="widget_action_log_food">Log food</string>
 </resources>

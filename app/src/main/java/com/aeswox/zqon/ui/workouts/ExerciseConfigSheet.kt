@@ -404,6 +404,11 @@ fun ZyqonExerciseConfigSheetContent(
                         workSeconds = workSeconds,
                         restSeconds = restSeconds,
                         iconKey = exercise.iconKey,
+                        supersetGroupId = if (trackingMode == ExerciseTrackingMode.SetsReps) {
+                            initialPlanned?.supersetGroupId
+                        } else {
+                            null
+                        },
                     ),
                 )
             },

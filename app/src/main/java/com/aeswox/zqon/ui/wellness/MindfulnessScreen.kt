@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -35,10 +36,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.aeswox.frostedjelly.core.components.FrostedMorphingMenuItem
-import com.aeswox.frostedjelly.core.components.FrostedMorphingOverflowMenu
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.FrostedNumberPopInText
 import com.aeswox.frostedjelly.core.motion.physicsBounceOverscroll
+import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.R
 import com.aeswox.zqon.data.MeditationFocus
@@ -50,7 +51,7 @@ import com.aeswox.zqon.ui.components.ZyqonAmbientGlow
 import com.aeswox.zqon.ui.components.ZyqonBarSegment
 import com.aeswox.zqon.ui.components.ZyqonContentMaxWidth
 import com.aeswox.zqon.ui.components.ZyqonFeaturedActionCard
-import com.aeswox.zqon.ui.components.ZyqonFilterChip
+import com.aeswox.zqon.ui.components.ZyqonFloatingOverflowOverlay
 import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonInteractiveCard
@@ -60,6 +61,8 @@ import com.aeswox.zqon.ui.components.ZyqonSectionHeader
 import com.aeswox.zqon.ui.components.ZyqonSegmentedBar
 import com.aeswox.zqon.ui.components.ZyqonSessionCard
 import com.aeswox.zqon.ui.components.ZyqonVolumeBarRow
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 
 @Immutable
 private data class MindfulRitualPreset(
@@ -79,7 +82,6 @@ fun MindfulnessScreen(
     onToggleDarkTheme: () -> Unit,
     onOpenSleep: () -> Unit,
     onOpenMeditation: () -> Unit,
-    onSelectMeditationFocus: (MeditationFocus) -> Unit,
     onStartPresetMeditation: (durationMinutes: Int, focus: MeditationFocus) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -125,15 +127,26 @@ fun MindfulnessScreen(
         )
     }
 
+    val mindfulnessHazeState = remember { HazeState() }
+    val themeToggleLabel = stringResource(
+        if (darkTheme) R.string.menu_light_mode else R.string.menu_dark_mode,
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .testTag("mindfulness_tab_screen"),
     ) {
-        ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = mindfulnessHazeState)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
 
-        LazyColumn(
+            LazyColumn(
             modifier = Modifier
                 .physicsBounceOverscroll()
                 .fillMaxSize()
@@ -185,26 +198,6 @@ fun MindfulnessScreen(
                         onActionClick = onOpenMeditation,
                         modifier = Modifier.testTag("mindfulness_meditation_card"),
                     )
-                }
-            }
-
-            item(key = "mindfulness_focus_chips") {
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = ZyqonContentMaxWidth)
-                        .padding(horizontal = FrostedSpacing.pageGutter),
-                    horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
-                    verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
-                ) {
-                    MeditationFocus.entries.forEach { focus ->
-                        ZyqonFilterChip(
-                            label = focus.label,
-                            selected = meditation.selectedFocus == focus,
-                            onClick = { onSelectMeditationFocus(focus) },
-                            modifier = Modifier.testTag("mindfulness_focus_${focus.name.lowercase()}"),
-                        )
-                    }
                 }
             }
 
@@ -308,6 +301,30 @@ fun MindfulnessScreen(
                 }
             }
         }
+        }
+        ZyqonFloatingOverflowOverlay(
+            items = listOf(
+                FrostedMorphingMenuItem(
+                    label = "Meditation",
+                    icon = ZyqonIcons.Spa,
+                    onClick = onOpenMeditation,
+                ),
+                FrostedMorphingMenuItem(
+                    label = "Sleep Log",
+                    icon = ZyqonIcons.Bedtime,
+                    onClick = onOpenSleep,
+                ),
+                FrostedMorphingMenuItem(
+                    label = themeToggleLabel,
+                    icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
+                    onClick = onToggleDarkTheme,
+                ),
+            ),
+            hazeState = mindfulnessHazeState,
+            topPadding = FrostedSpacing.pageGutter,
+            contentDescription = stringResource(R.string.cd_more_options),
+            testTag = "mindfulness_more_menu_button",
+        )
     }
 }
 
@@ -328,27 +345,7 @@ private fun MindfulnessHeader(
         title = "Mindfulness",
         subtitle = "$meditationStreakDays-day calm streak",
         trailing = {
-            FrostedMorphingOverflowMenu(
-                items = listOf(
-                    FrostedMorphingMenuItem(
-                        label = "Meditation",
-                        icon = ZyqonIcons.Spa,
-                        onClick = onOpenMeditation,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = "Sleep Log",
-                        icon = ZyqonIcons.Bedtime,
-                        onClick = onOpenSleep,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = themeToggleLabel,
-                        icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
-                        onClick = onToggleDarkTheme,
-                    ),
-                ),
-                contentDescription = stringResource(R.string.cd_more_options),
-                modifier = Modifier.testTag("mindfulness_more_menu_button"),
-            )
+            Spacer(modifier = Modifier.size(FrostedSize.minimumTouchTarget))
         },
     )
 }

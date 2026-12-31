@@ -48,7 +48,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.aeswox.frostedjelly.core.components.FrostedModalSheet
 import com.aeswox.frostedjelly.core.components.FrostedMorphingMenuItem
-import com.aeswox.frostedjelly.core.components.FrostedMorphingOverflowMenu
 import com.aeswox.frostedjelly.core.components.FrostedQuietCard
 import com.aeswox.frostedjelly.core.motion.FrostedHapticType
 import com.aeswox.frostedjelly.core.motion.FrostedNumberPopInText
@@ -60,10 +59,15 @@ import com.aeswox.frostedjelly.core.theme.FrostedRadius
 import com.aeswox.frostedjelly.core.theme.FrostedSize
 import com.aeswox.frostedjelly.core.theme.FrostedSpacing
 import com.aeswox.zqon.R
+import com.aeswox.zqon.data.DailyFuelingTargets
 import com.aeswox.zqon.data.FoodState
 import com.aeswox.zqon.data.HydrationState
 import com.aeswox.zqon.data.MealType
+import com.aeswox.zqon.data.SavedMealCombo
 import com.aeswox.zqon.data.ZyqonAppState
+import com.aeswox.zqon.data.computeDailyFuelingTargets
+import com.aeswox.zqon.data.computeSweatHydrationBonusMl
+import com.aeswox.zqon.data.effectiveHydrationGoalMl
 import com.aeswox.zqon.data.formatCommaNumber
 import com.aeswox.zqon.data.formatWaterVolume
 import com.aeswox.zqon.ui.components.LocalZyqonUseNavRail
@@ -78,9 +82,13 @@ import com.aeswox.zqon.ui.components.ZyqonSecondaryPillButton
 import com.aeswox.zqon.ui.components.ZyqonSectionEyebrow
 import com.aeswox.zqon.ui.components.ZyqonSectionHeader
 import com.aeswox.zqon.ui.components.ZyqonSheetContainer
+import com.aeswox.zqon.ui.components.ZyqonFloatingOverflowOverlay
+import com.aeswox.zqon.ui.components.ZyqonPreferenceToggleRow
 import com.aeswox.zqon.ui.components.ZyqonStepperRow
 import com.aeswox.zqon.ui.components.ZyqonVolumeBarRow
 import com.aeswox.zqon.ui.motion.ZyqonMotion
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -102,6 +110,8 @@ fun NutritionScreen(
     onUpdateNutritionGoals: (Int, Int, Int, Int) -> Unit,
     onUpdateHydrationGoal: (Int) -> Unit,
     modifier: Modifier = Modifier,
+    onToggleTrainingDayFueling: (Boolean) -> Unit = {},
+    onLogSavedMealCombo: ((SavedMealCombo) -> Unit)? = null,
 ) {
     val navigationBottomInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val useNavRail = LocalZyqonUseNavRail.current
@@ -113,18 +123,27 @@ fun NutritionScreen(
     val food = appState.food
     val hydration = appState.hydration
     val useMetricUnits = appState.preferences.useMetricUnits
+    val dailyFueling = remember(appState) { computeDailyFuelingTargets(appState) }
+    val sweatBonusMl = remember(appState) { computeSweatHydrationBonusMl(appState) }
+    val effectiveWaterGoalMl = remember(appState) { effectiveHydrationGoalMl(appState) }
     val haptics = rememberFrostedHaptics()
     var activeSheet by remember { mutableStateOf<NutritionSheet?>(null) }
-    var lastWaterAddedMl by remember { mutableIntStateOf(0) }
-    var showWaterToast by remember { mutableStateOf(false) }
-    var waterToastNonce by remember { mutableIntStateOf(0) }
+    var toastTitle by remember { mutableStateOf("") }
+    var toastSubtitle by remember { mutableStateOf("") }
+    var showToast by remember { mutableStateOf(false) }
+    var toastNonce by remember { mutableIntStateOf(0) }
 
-    LaunchedEffect(showWaterToast, waterToastNonce) {
-        if (showWaterToast) {
+    LaunchedEffect(showToast, toastNonce) {
+        if (showToast) {
             delay(1800L)
-            showWaterToast = false
+            showToast = false
         }
     }
+
+    val nutritionHazeState = remember { HazeState() }
+    val themeToggleLabel = stringResource(
+        if (darkTheme) R.string.menu_light_mode else R.string.menu_dark_mode,
+    )
 
     Box(
         modifier = modifier
@@ -132,9 +151,15 @@ fun NutritionScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("nutrition_tab_screen"),
     ) {
-        ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .hazeSource(state = nutritionHazeState)
+                .background(MaterialTheme.colorScheme.background),
+        ) {
+            ZyqonAmbientGlow(modifier = Modifier.align(Alignment.TopCenter))
 
-        LazyColumn(
+            LazyColumn(
             modifier = Modifier
                 .physicsBounceOverscroll()
                 .fillMaxSize()
@@ -154,7 +179,7 @@ fun NutritionScreen(
                         .padding(horizontal = FrostedSpacing.pageGutter),
                 ) {
                     NutritionHeader(
-                        caloriesRemaining = food.caloriesRemaining,
+                        caloriesRemaining = (dailyFueling.calorieGoal - food.totalCalories).coerceAtLeast(0),
                         darkTheme = darkTheme,
                         onOpenFoodLog = onOpenFoodLog,
                         onOpenWaterIntake = onOpenWaterIntake,
@@ -174,6 +199,7 @@ fun NutritionScreen(
                 ) {
                     CaloriesAndMacrosCard(
                         food = food,
+                        dailyFueling = dailyFueling,
                         onClick = onOpenFoodLog,
                         onEditGoals = { activeSheet = NutritionSheet.MacroGoals },
                     )
@@ -189,18 +215,111 @@ fun NutritionScreen(
                 ) {
                     HydrationSummaryCard(
                         hydration = hydration,
+                        effectiveGoalMl = effectiveWaterGoalMl,
+                        sweatBonusMl = sweatBonusMl,
                         useMetricUnits = useMetricUnits,
                         onOpenWater = onOpenWaterIntake,
                         onEditGoal = { activeSheet = NutritionSheet.HydrationGoal },
                         onQuickAddWater = { amountMl ->
-                            val crossedGoal = hydration.totalMl < hydration.goalMl && (hydration.totalMl + amountMl) >= hydration.goalMl
+                            val crossedGoal = hydration.totalMl < effectiveWaterGoalMl && (hydration.totalMl + amountMl) >= effectiveWaterGoalMl
                             haptics.perform(if (crossedGoal) FrostedHapticType.Milestone else FrostedHapticType.Confirm)
-                            lastWaterAddedMl = amountMl
-                            showWaterToast = true
-                            waterToastNonce++
+                            toastTitle = "Logged +${formatWaterVolume(amountMl, useMetricUnits)} water"
+                            toastSubtitle = "${formatWaterVolume(hydration.totalMl + amountMl, useMetricUnits)} / ${formatWaterVolume(effectiveWaterGoalMl, useMetricUnits)} today"
+                            showToast = true
+                            toastNonce++
                             onQuickAddWater(amountMl)
                         },
                     )
+                }
+            }
+
+            if (food.savedMeals.isNotEmpty() && onLogSavedMealCombo != null) {
+                item(key = "nutrition_saved_meals") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = ZyqonContentMaxWidth)
+                            .padding(horizontal = FrostedSpacing.pageGutter),
+                    ) {
+                        val dividerColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+                        FrostedQuietCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(FrostedSpacing.pageGutter),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.sm)) {
+                                ZyqonSectionHeader(
+                                    title = "Saved meals",
+                                    trailingAction = if (food.savedMeals.size > 4) {
+                                        {
+                                            ZyqonCompactActionPill(
+                                                label = "All saved",
+                                                icon = ZyqonIcons.Restaurant,
+                                                onClick = onOpenFoodLog,
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                )
+                                food.savedMeals.take(4).forEachIndexed { index, combo ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = combo.name,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${combo.defaultMealType.label} · ${formatCommaNumber(combo.totalCalories)} kcal · P ${combo.totalProteinG}g",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(FrostedSpacing.sm))
+                                        Box(
+                                            modifier = Modifier
+                                                .size(FrostedSize.minimumTouchTarget)
+                                                .clip(CircleShape)
+                                                .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.09f))
+                                                .jellyClick(
+                                                    scaleDownTo = ZyqonMotion.PressScaleCircle,
+                                                    role = Role.Button,
+                                                    haptic = FrostedHapticType.Confirm,
+                                                    onClick = {
+                                                        onLogSavedMealCombo(combo)
+                                                        toastTitle = "Logged ${combo.name}"
+                                                        toastSubtitle = "+${formatCommaNumber(combo.totalCalories)} kcal to ${combo.defaultMealType.label}"
+                                                        showToast = true
+                                                        toastNonce++
+                                                    },
+                                                )
+                                                .semantics { contentDescription = "Log ${combo.name}" }
+                                                .testTag("nutrition_log_saved_meal_${combo.id}"),
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                imageVector = ZyqonIcons.Add,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier.size(18.dp),
+                                            )
+                                        }
+                                    }
+                                    if (index < food.savedMeals.take(4).lastIndex) {
+                                        HorizontalDivider(thickness = 1.dp, color = dividerColor)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 
@@ -219,10 +338,44 @@ fun NutritionScreen(
                 }
             }
         }
+        }
+        ZyqonFloatingOverflowOverlay(
+            items = listOf(
+                FrostedMorphingMenuItem(
+                    label = "Food Log",
+                    icon = ZyqonIcons.Restaurant,
+                    onClick = onOpenFoodLog,
+                ),
+                FrostedMorphingMenuItem(
+                    label = "Hydration",
+                    icon = ZyqonIcons.WaterDrop,
+                    onClick = onOpenWaterIntake,
+                ),
+                FrostedMorphingMenuItem(
+                    label = "Nutrition Goals",
+                    icon = ZyqonIcons.Edit,
+                    onClick = { activeSheet = NutritionSheet.MacroGoals },
+                ),
+                FrostedMorphingMenuItem(
+                    label = "Hydration Goal",
+                    icon = ZyqonIcons.Tune,
+                    onClick = { activeSheet = NutritionSheet.HydrationGoal },
+                ),
+                FrostedMorphingMenuItem(
+                    label = themeToggleLabel,
+                    icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
+                    onClick = onToggleDarkTheme,
+                ),
+            ),
+            hazeState = nutritionHazeState,
+            topPadding = FrostedSpacing.pageGutter,
+            contentDescription = stringResource(R.string.cd_more_options),
+            testTag = "nutrition_more_menu_button",
+        )
 
         val toastShape = RoundedCornerShape(FrostedRadius.medium)
         FrostedToastContainer(
-            isOpen = showWaterToast,
+            isOpen = showToast,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
@@ -273,12 +426,12 @@ fun NutritionScreen(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Logged +${formatWaterVolume(lastWaterAddedMl, useMetricUnits)} water",
+                        text = toastTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "${formatWaterVolume(hydration.totalMl, useMetricUnits)} / ${formatWaterVolume(hydration.goalMl, useMetricUnits)} today",
+                        text = toastSubtitle,
                         style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -353,6 +506,15 @@ fun NutritionScreen(
                         onDirectInput = { it.toIntOrNull()?.let { f -> fatGoal = f.coerceIn(15, 250) } },
                         modifier = Modifier.testTag("nutrition_goal_fat_stepper"),
                     )
+                    HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    ZyqonPreferenceToggleRow(
+                        title = "Training-day carb cycling",
+                        subtitle = "Shifts carbs up on workout days and down on rest days",
+                        icon = ZyqonIcons.Bolt,
+                        checked = appState.preferences.trainingDayFueling,
+                        onCheckedChange = onToggleTrainingDayFueling,
+                        switchTestTag = "nutrition_training_day_fueling_toggle",
+                    )
                 }
             }
 
@@ -416,37 +578,7 @@ private fun NutritionHeader(
         title = "Nutrition",
         subtitle = "${formatCommaNumber(caloriesRemaining)} kcal left today",
         trailing = {
-            FrostedMorphingOverflowMenu(
-                items = listOf(
-                    FrostedMorphingMenuItem(
-                        label = "Food Log",
-                        icon = ZyqonIcons.Restaurant,
-                        onClick = onOpenFoodLog,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = "Hydration",
-                        icon = ZyqonIcons.WaterDrop,
-                        onClick = onOpenWaterIntake,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = "Nutrition Goals",
-                        icon = ZyqonIcons.Edit,
-                        onClick = onEditNutritionGoals,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = "Hydration Goal",
-                        icon = ZyqonIcons.Tune,
-                        onClick = onEditHydrationGoal,
-                    ),
-                    FrostedMorphingMenuItem(
-                        label = themeToggleLabel,
-                        icon = if (darkTheme) ZyqonIcons.LightMode else ZyqonIcons.DarkMode,
-                        onClick = onToggleDarkTheme,
-                    ),
-                ),
-                contentDescription = stringResource(R.string.cd_more_options),
-                modifier = Modifier.testTag("nutrition_more_menu_button"),
-            )
+            Spacer(modifier = Modifier.size(FrostedSize.minimumTouchTarget))
         },
     )
 }
@@ -454,6 +586,7 @@ private fun NutritionHeader(
 @Composable
 private fun CaloriesAndMacrosCard(
     food: FoodState,
+    dailyFueling: DailyFuelingTargets,
     onClick: () -> Unit,
     onEditGoals: () -> Unit,
     modifier: Modifier = Modifier,
@@ -483,12 +616,18 @@ private fun CaloriesAndMacrosCard(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "/ ${formatCommaNumber(food.calorieGoal)} kcal",
+                            text = "/ ${formatCommaNumber(dailyFueling.calorieGoal)} kcal",
                             style = MaterialTheme.typography.bodyLarge.copy(
                                 fontFeatureSettings = "tnum",
                             ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(bottom = 6.dp),
+                        )
+                    }
+                    if (!dailyFueling.statusLabel.isNullOrBlank()) {
+                        ZyqonInfoBadge(
+                            text = dailyFueling.statusLabel,
+                            highlighted = dailyFueling.isTrainingDay,
                         )
                     }
                 }
@@ -503,21 +642,21 @@ private fun CaloriesAndMacrosCard(
             Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.sm)) {
                 ZyqonVolumeBarRow(
                     label = "Protein",
-                    valueLabel = "${food.totalProteinG} / ${food.proteinGoalG} g",
-                    progressFraction = food.totalProteinG.toFloat() / food.proteinGoalG.coerceAtLeast(1),
+                    valueLabel = "${food.totalProteinG} / ${dailyFueling.proteinGoalG} g",
+                    progressFraction = food.totalProteinG.toFloat() / dailyFueling.proteinGoalG.coerceAtLeast(1),
                     emphasized = true,
                     animationKey = food.totalProteinG,
                 )
                 ZyqonVolumeBarRow(
                     label = "Carbs",
-                    valueLabel = "${food.totalCarbsG} / ${food.carbsGoalG} g",
-                    progressFraction = food.totalCarbsG.toFloat() / food.carbsGoalG.coerceAtLeast(1),
+                    valueLabel = "${food.totalCarbsG} / ${dailyFueling.carbsGoalG} g",
+                    progressFraction = food.totalCarbsG.toFloat() / dailyFueling.carbsGoalG.coerceAtLeast(1),
                     animationKey = food.totalCarbsG,
                 )
                 ZyqonVolumeBarRow(
                     label = "Fat",
-                    valueLabel = "${food.totalFatG} / ${food.fatGoalG} g",
-                    progressFraction = food.totalFatG.toFloat() / food.fatGoalG.coerceAtLeast(1),
+                    valueLabel = "${food.totalFatG} / ${dailyFueling.fatGoalG} g",
+                    progressFraction = food.totalFatG.toFloat() / dailyFueling.fatGoalG.coerceAtLeast(1),
                     animationKey = food.totalFatG,
                 )
             }
@@ -528,6 +667,8 @@ private fun CaloriesAndMacrosCard(
 @Composable
 private fun HydrationSummaryCard(
     hydration: HydrationState,
+    effectiveGoalMl: Int,
+    sweatBonusMl: Int,
     useMetricUnits: Boolean,
     onOpenWater: () -> Unit,
     onEditGoal: () -> Unit,
@@ -537,6 +678,7 @@ private fun HydrationSummaryCard(
     val firstMl = if (useMetricUnits) 250 else 237
     val secondMl = if (useMetricUnits) 500 else 473
     val todayCount = hydration.todayEntries.size
+    val effectiveProgress = if (effectiveGoalMl <= 0) 0f else (hydration.totalMl.toFloat() / effectiveGoalMl).coerceIn(0f, 1f)
 
     ZyqonInteractiveCard(
         onClick = onOpenWater,
@@ -570,13 +712,20 @@ private fun HydrationSummaryCard(
                     Column {
                         ZyqonSectionEyebrow(text = "Hydration")
                         Text(
-                            text = "${formatWaterVolume(hydration.totalMl, useMetricUnits)} / ${formatWaterVolume(hydration.goalMl, useMetricUnits)}",
+                            text = "${formatWaterVolume(hydration.totalMl, useMetricUnits)} / ${formatWaterVolume(effectiveGoalMl, useMetricUnits)}",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum",
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
                         )
+                        if (sweatBonusMl > 0) {
+                            Text(
+                                text = "+${formatWaterVolume(sweatBonusMl, useMetricUnits)} workout bonus",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
                     }
                 }
                 ZyqonCompactActionPill(
@@ -590,7 +739,7 @@ private fun HydrationSummaryCard(
             ZyqonVolumeBarRow(
                 label = "Daily Water Goal",
                 valueLabel = "$todayCount entr${if (todayCount == 1) "y" else "ies"}",
-                progressFraction = hydration.progressFraction,
+                progressFraction = effectiveProgress,
                 emphasized = true,
                 animationKey = hydration.totalMl,
             )

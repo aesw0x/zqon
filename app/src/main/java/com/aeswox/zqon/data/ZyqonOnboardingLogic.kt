@@ -21,12 +21,15 @@ data class OnboardingResult(
     val gymAccessMode: GymAccessMode = GymAccessMode.FullGym,
     val ownedEquipment: Set<String> = emptySet(),
     val selectedMartialArts: Set<MartialArtStyle> = emptySet(),
+    val priorityMuscles: Set<PriorityMuscleGroup> = emptySet(),
     val selectedPresetId: String? = null,
     val applySmartNutrition: Boolean = true,
     val scaleMuscleTargets: Boolean = true,
 )
 
 object OnboardingLogic {
+    const val MaxPriorityMuscles: Int = 3
+
     val CanonicalHomeEquipment: List<String> = listOf(
         "Dumbbells",
         "Bands",
@@ -130,17 +133,13 @@ object OnboardingLogic {
         phase: TrainingPhase,
         pace: GoalPace,
         goals: Set<OnboardingGoal> = emptySet(),
-    ): Int {
-        val delta = targetWeightKg - bodyWeightKg
-        return when {
-            delta <= -1.0 -> {
-                val kgPerWeek = (bodyWeightKg * pace.cutPctPerWeek).coerceIn(0.2, 1.0)
-                -((kgPerWeek * 7700.0 / 7.0).roundToInt().coerceIn(200, 750))
-            }
-            delta >= 1.0 -> pace.buildSurplusKcal
-            isRecompSelection(bodyWeightKg, targetWeightKg, goals) -> -150
-            else -> phase.calorieDelta
+    ): Int = when (phase) {
+        TrainingPhase.Cut -> {
+            val kgPerWeek = (bodyWeightKg * pace.cutPctPerWeek).coerceIn(0.2, 1.0)
+            -((kgPerWeek * 7700.0 / 7.0).roundToInt().coerceIn(200, 750))
         }
+        TrainingPhase.Build -> pace.buildSurplusKcal
+        TrainingPhase.Maintain -> if (isRecompSelection(bodyWeightKg, targetWeightKg, goals)) -150 else 0
     }
 
     fun estimateGoalWeeks(
@@ -176,6 +175,263 @@ object OnboardingLogic {
         ExperienceLevel.Beginner -> 8
         ExperienceLevel.Intermediate -> 12
         ExperienceLevel.Advanced -> 16
+    }
+
+    fun prioritySetBoostForExperience(experience: ExperienceLevel): Int = when (experience) {
+        ExperienceLevel.Beginner -> 2
+        ExperienceLevel.Intermediate -> 4
+        ExperienceLevel.Advanced -> 4
+    }
+
+    fun computeMuscleTargetsForOnboarding(
+        baseTargets: List<MuscleTargetProgress>,
+        experience: ExperienceLevel,
+        priorityMuscles: Set<PriorityMuscleGroup>,
+    ): List<MuscleTargetProgress> {
+        val baseSets = recommendedWeeklySetsForExperience(experience)
+        val effective = priorityMuscles.take(MaxPriorityMuscles).toSet()
+        if (effective.isEmpty()) {
+            return baseTargets.map { it.copy(targetSets = baseSets) }
+        }
+        val priorityTargetIds = effective.map { it.targetId }.toSet()
+        val protectedAntagonistIds = effective.mapNotNull { it.antagonistTargetId }.toSet() - priorityTargetIds
+        val boost = prioritySetBoostForExperience(experience)
+        val trim = if (experience == ExperienceLevel.Beginner) 1 else 2
+        return baseTargets.map { target ->
+            val resolved = when {
+                target.id in priorityTargetIds -> (baseSets + boost).coerceAtMost(20)
+                target.id in protectedAntagonistIds -> baseSets
+                else -> {
+                    val floor = if (target.id in setOf("chest", "back", "legs_glutes")) 6 else 4
+                    (baseSets - trim).coerceAtLeast(floor)
+                }
+            }
+            target.copy(targetSets = resolved)
+        }
+    }
+
+    fun isExerciseEquipmentCompatible(
+        def: ExerciseDefinition,
+        gymAccess: GymAccessMode,
+        ownedEquipment: Set<String>,
+    ): Boolean = when (gymAccess) {
+        GymAccessMode.FullGym -> true
+        GymAccessMode.BodyweightOnly -> {
+            val eq = def.equipment.trim().lowercase()
+            eq == "bodyweight" || eq == "none" || eq.isEmpty()
+        }
+        GymAccessMode.HomeGear -> {
+            val eq = def.equipment.trim().lowercase()
+            if (eq == "bodyweight" || eq == "none" || eq.isEmpty()) return true
+            val normalizedOwned = ownedEquipment.map { it.trim().lowercase() }.toSet()
+            if (eq in normalizedOwned) return true
+            val queried = matchEquipmentQuery(def.equipment).map { it.lowercase() }.toSet()
+            queried.any { it in normalizedOwned } ||
+                normalizedOwned.any { owned -> eq.contains(owned) || owned.contains(eq) }
+        }
+    }
+
+    fun adaptPresetForEquipment(
+        preset: WeeklyPlanPreset,
+        gymAccess: GymAccessMode,
+        ownedEquipment: Set<String>,
+        exerciseLibrary: List<ExerciseDefinition>,
+    ): WeeklyPlanPreset {
+        if (gymAccess == GymAccessMode.FullGym || exerciseLibrary.isEmpty()) return preset
+        val libById = exerciseLibrary.associateBy { it.id }
+
+        val adaptedDays = preset.days.map { day ->
+            if (day.isRecoveryOrRest || day.exercises.isEmpty()) return@map day
+            val usedIds = day.exercises.map { it.exerciseId }.toMutableSet()
+            var changed = false
+            val adaptedExercises = day.exercises.map { ex ->
+                val def = libById[ex.exerciseId] ?: return@map ex
+                if (isExerciseEquipmentCompatible(def, gymAccess, ownedEquipment)) {
+                    return@map ex
+                }
+                val sourcePrimaries = def.primaryMuscles.ifEmpty { def.muscles.take(1) }
+                    .map { it.trim().lowercase() }.toSet()
+                val sourceAll = (def.primaryMuscles + def.secondaryMuscles + def.muscles)
+                    .map { it.trim().lowercase() }.toSet()
+                val compatiblePool = exerciseLibrary.filter { cand ->
+                    cand.defaultTrackingMode == def.defaultTrackingMode &&
+                        cand.id !in usedIds &&
+                        isExerciseEquipmentCompatible(cand, gymAccess, ownedEquipment)
+                }
+                val primaryMatches = compatiblePool.filter { cand ->
+                    val candPrimaries = cand.primaryMuscles.ifEmpty { cand.muscles.take(1) }
+                        .map { it.trim().lowercase() }.toSet()
+                    candPrimaries.any { it in sourcePrimaries }
+                }
+                val fallbackMatches = if (primaryMatches.isNotEmpty()) {
+                    primaryMatches
+                } else {
+                    compatiblePool.filter { cand ->
+                        val candAll = (cand.primaryMuscles + cand.secondaryMuscles + cand.muscles)
+                            .map { it.trim().lowercase() }.toSet()
+                        candAll.any { it in sourceAll }
+                    }
+                }
+                val replacement = fallbackMatches
+                    .sortedByDescending { if (it.category.equals(def.category, ignoreCase = true)) 1 else 0 }
+                    .firstOrNull() ?: return@map ex
+
+                changed = true
+                usedIds.remove(ex.exerciseId)
+                usedIds.add(replacement.id)
+                ex.copy(
+                    exerciseId = replacement.id,
+                    name = replacement.name,
+                    weightKg = replacement.defaultWeightKg,
+                    iconKey = replacement.iconKey,
+                )
+            }
+            if (!changed) day else day.copy(
+                exercises = adaptedExercises,
+                durationMinutes = estimateRoutineDurationMinutes(adaptedExercises).coerceAtMost(180),
+            )
+        }
+        return preset.copy(days = adaptedDays)
+    }
+
+    fun recommendedRestSecondsForGoals(
+        goals: Set<OnboardingGoal>,
+        focus: TrainingFocus,
+        experience: ExperienceLevel,
+    ): Int {
+        val pureStrength = OnboardingGoal.BuildStrength in goals &&
+            OnboardingGoal.Endurance !in goals &&
+            OnboardingGoal.BuildMuscle !in goals
+        val pureEndurance = (OnboardingGoal.Endurance in goals &&
+            OnboardingGoal.BuildStrength !in goals &&
+            OnboardingGoal.BuildMuscle !in goals) ||
+            (goals.isEmpty() && focus == TrainingFocus.ConditioningHiit)
+        return when {
+            pureStrength -> if (experience == ExperienceLevel.Beginner) 90 else 120
+            pureEndurance -> 45
+            experience == ExperienceLevel.Beginner -> 60
+            experience == ExperienceLevel.Advanced -> 90
+            else -> 75
+        }
+    }
+
+    fun applyPriorityMusclesToPreset(
+        preset: WeeklyPlanPreset,
+        priorityMuscles: Set<PriorityMuscleGroup>,
+        gymAccess: GymAccessMode,
+        ownedEquipment: Set<String>,
+        exerciseLibrary: List<ExerciseDefinition>,
+        experience: ExperienceLevel = ExperienceLevel.Intermediate,
+    ): WeeklyPlanPreset {
+        val effective = priorityMuscles.take(MaxPriorityMuscles).toSet()
+        if (effective.isEmpty()) return preset
+
+        val libById = exerciseLibrary.associateBy { it.id }
+        val maxBonusPerGroup = prioritySetBoostForExperience(experience)
+        val bonusSetsAdded = mutableMapOf<PriorityMuscleGroup, Int>()
+
+        fun matchesGroup(def: ExerciseDefinition?, group: PriorityMuscleGroup): Boolean {
+            if (def == null) return false
+            val primaries = def.primaryMuscles.ifEmpty { def.muscles.take(1) }
+            return primaries.any { m -> m.trim().lowercase() in group.muscleKeywords }
+        }
+
+        fun matchesAnyPriority(ex: PlannedExercise): Boolean {
+            val def = libById[ex.exerciseId]
+            return effective.any { group -> matchesGroup(def, group) }
+        }
+
+        fun isEquipmentCompatible(def: ExerciseDefinition): Boolean =
+            isExerciseEquipmentCompatible(def, gymAccess, ownedEquipment)
+
+        val updatedDays = preset.days.map { day ->
+            if (day.isRecoveryOrRest || day.exercises.isEmpty()) return@map day
+            val strengthExercises = day.exercises.filter { it.trackingMode == ExerciseTrackingMode.SetsReps }
+            val timedExercises = day.exercises.filter { it.trackingMode != ExerciseTrackingMode.SetsReps }
+
+            val boosted = strengthExercises.map { ex ->
+                val def = libById[ex.exerciseId]
+                val matchingGroups = effective.filter { matchesGroup(def, it) }
+                val needsBoost = matchingGroups.any { (bonusSetsAdded[it] ?: 0) < maxBonusPerGroup }
+                if (needsBoost && ex.sets < 5) {
+                    matchingGroups.forEach { g ->
+                        bonusSetsAdded[g] = (bonusSetsAdded[g] ?: 0) + 1
+                    }
+                    ex.copy(sets = ex.sets + 1)
+                } else {
+                    ex
+                }
+            }
+
+            // Reorder so priority-muscle exercises come first while user is freshest
+            val reorderedStrength = boosted.sortedBy { if (matchesAnyPriority(it)) 0 else 1 }
+            val combined = reorderedStrength + timedExercises
+            day.copy(
+                exercises = combined,
+                durationMinutes = estimateRoutineDurationMinutes(combined).coerceAtMost(180),
+            )
+        }.toMutableList()
+
+        // Inject a targeted equipment-compatible exercise for any focus group that got 0 bonus sets
+        val activeDayIndices = updatedDays.indices.filter {
+            !updatedDays[it].isRecoveryOrRest && updatedDays[it].exercises.isNotEmpty()
+        }
+        if (activeDayIndices.isNotEmpty()) {
+            effective.forEach { group ->
+                if ((bonusSetsAdded[group] ?: 0) > 0) return@forEach
+                val targetDayIdx = activeDayIndices.firstOrNull { idx ->
+                    val title = updatedDays[idx].title.lowercase()
+                    when (group) {
+                        PriorityMuscleGroup.Quads,
+                        PriorityMuscleGroup.GlutesAndHamstrings,
+                        PriorityMuscleGroup.Calves,
+                        -> "leg" in title || "lower" in title
+                        PriorityMuscleGroup.Back,
+                        PriorityMuscleGroup.Biceps,
+                        -> "pull" in title || ("upper" in title && "b" in title)
+                        PriorityMuscleGroup.Chest,
+                        PriorityMuscleGroup.Shoulders,
+                        PriorityMuscleGroup.Triceps,
+                        -> "push" in title || ("upper" in title && "a" in title)
+                        PriorityMuscleGroup.Core -> "core" in title || "abs" in title || "full" in title
+                    }
+                } ?: activeDayIndices.minByOrNull { updatedDays[it].exercises.size } ?: activeDayIndices.first()
+
+                val targetDay = updatedDays[targetDayIdx]
+                val existingIds = targetDay.exercises.map { it.exerciseId }.toSet()
+                val candidate = exerciseLibrary.firstOrNull { def ->
+                    def.defaultTrackingMode == ExerciseTrackingMode.SetsReps &&
+                        def.id !in existingIds &&
+                        matchesGroup(def, group) &&
+                        isEquipmentCompatible(def)
+                } ?: return@forEach
+
+                val injectedSets = if (experience == ExperienceLevel.Beginner) 2 else 3
+                val injected = PlannedExercise(
+                    id = "prio_${group.name.lowercase()}_${targetDay.key}",
+                    exerciseId = candidate.id,
+                    name = candidate.name,
+                    trackingMode = ExerciseTrackingMode.SetsReps,
+                    sets = injectedSets,
+                    reps = 12,
+                    weightKg = candidate.defaultWeightKg,
+                    rounds = 1,
+                    workSeconds = 0,
+                    restSeconds = candidate.defaultRestSeconds.coerceIn(45, 90),
+                    iconKey = candidate.iconKey,
+                )
+                val strengthEx = targetDay.exercises.filter { it.trackingMode == ExerciseTrackingMode.SetsReps }
+                val timedEx = targetDay.exercises.filter { it.trackingMode != ExerciseTrackingMode.SetsReps }
+                val combined = listOf(injected) + strengthEx + timedEx
+                updatedDays[targetDayIdx] = targetDay.copy(
+                    exercises = combined,
+                    durationMinutes = estimateRoutineDurationMinutes(combined).coerceAtMost(180),
+                )
+                bonusSetsAdded[group] = injectedSets
+            }
+        }
+
+        return preset.copy(days = updatedDays)
     }
 
     fun recommendedHydrationMl(

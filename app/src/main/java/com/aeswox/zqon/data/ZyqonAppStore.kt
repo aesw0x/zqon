@@ -4,12 +4,20 @@ import android.content.SharedPreferences
 import com.aeswox.zqon.ui.components.AthleteGender
 import com.aeswox.zqon.ui.components.ZyqonMuscleCatalog
 import com.aeswox.zqon.ui.workouts.WorkoutCategory
+import com.aeswox.zqon.widget.KEY_WIDGET_SNAPSHOT_JSON
+import com.aeswox.zqon.widget.ZyqonWidgetSnapshot
+import com.aeswox.zqon.widget.buildWidgetSnapshot
+import com.aeswox.zqon.widget.decodeWidgetSnapshot
+import com.aeswox.zqon.widget.defaultWidgetSnapshot
+import com.aeswox.zqon.widget.encodeWidgetSnapshot
+import com.aeswox.zqon.widget.refreshSnapshotForTodayFromRawJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -29,6 +37,7 @@ class ZyqonAppStore(
     private val preferences: SharedPreferences,
     private val initialCatalog: List<ExerciseDefinition>,
     private val initialFoodCatalog: List<FoodCatalogItem> = ZyqonInitialData.initialFoodCatalog,
+    private val onStatePersisted: ((ZyqonAppState) -> Unit)? = null,
 ) {
     private val _state = MutableStateFlow(loadInitialState())
     val state: StateFlow<ZyqonAppState> = _state.asStateFlow()
@@ -36,11 +45,30 @@ class ZyqonAppStore(
     private val _activeWorkoutDraft = MutableStateFlow(loadActiveWorkoutDraft())
     val activeWorkoutDraft: StateFlow<ActiveWorkoutDraft?> = _activeWorkoutDraft.asStateFlow()
 
-    private fun updateAndPersist(transform: (ZyqonAppState) -> ZyqonAppState) {
+    init {
         synchronized(storeLock) {
-            _state.update(transform)
-            persistStateLocked(_state.value)
+            activeStoreRef = WeakReference(this)
+            val current = _state.value
+            val existingWidget = decodeWidgetSnapshot(preferences.getString(KEY_WIDGET_SNAPSHOT_JSON, null))
+            if (existingWidget == null || existingWidget.dateIso != current.currentDateIso) {
+                val widgetJson = runCatching { encodeWidgetSnapshot(buildWidgetSnapshot(current)).toString() }.getOrNull()
+                if (widgetJson != null) {
+                    preferences.edit().putString(KEY_WIDGET_SNAPSHOT_JSON, widgetJson).apply()
+                }
+            }
         }
+    }
+
+    internal fun usesPreferences(prefs: SharedPreferences): Boolean = this.preferences === prefs
+
+    private fun updateAndPersist(transform: (ZyqonAppState) -> ZyqonAppState) {
+        val next = synchronized(storeLock) {
+            _state.update(transform)
+            val updated = _state.value
+            persistStateLocked(updated)
+            updated
+        }
+        onStatePersisted?.invoke(next)
     }
 
     fun reloadFromPreferences() {
@@ -54,12 +82,21 @@ class ZyqonAppStore(
 
     fun refreshCurrentDate() {
         val todayIso = LocalDate.now().toString()
-        synchronized(storeLock) {
+        val persisted = synchronized(storeLock) {
             val current = _state.value
-            if (current.currentDateIso == todayIso) return
+            val allSynced = current.currentDateIso == todayIso &&
+                current.food.currentDateIso == todayIso &&
+                current.hydration.currentDateIso == todayIso &&
+                current.sleep.currentDateIso == todayIso &&
+                current.steps.currentDateIso == todayIso
+            if (allSynced) return@synchronized null
             val reconciled = reconcileDerivedFields(current, todayIso)
             _state.value = reconciled
             persistStateLocked(reconciled)
+            reconciled
+        }
+        if (persisted != null) {
+            onStatePersisted?.invoke(persisted)
         }
     }
 
@@ -112,6 +149,10 @@ class ZyqonAppStore(
             )
         }
     }
+
+    fun setMealReminders(enabled: Boolean) = updatePreferences { it.copy(mealReminders = enabled) }
+
+    fun markPermissionsPromptSeen() = updatePreferences { it.copy(hasSeenPermissionsPrompt = true) }
 
     fun setHydrationReminders(enabled: Boolean) = updatePreferences { it.copy(hydrationReminders = enabled) }
 
@@ -208,19 +249,52 @@ class ZyqonAppStore(
                 current.weightHistory
             }
 
+            val effectivePriorityMuscles = if (OnboardingGoal.BuildMuscle in result.goals) {
+                result.priorityMuscles.take(OnboardingLogic.MaxPriorityMuscles).toSet()
+            } else {
+                emptySet()
+            }
             val selectedPreset = result.selectedPresetId?.let { id ->
                 current.weeklyPresets.firstOrNull { it.id == id }
             }
             val integratedPreset = selectedPreset?.let { preset ->
-                OnboardingLogic.integrateMartialArtsIntoPreset(
-                    preset = preset,
-                    selectedArts = result.selectedMartialArts,
-                    gymAccess = result.gymAccessMode,
-                    ownedEquipment = result.ownedEquipment,
-                    goals = result.goals,
-                    exerciseLibrary = current.exerciseLibrary,
-                    experience = result.experienceLevel,
-                )
+                if (preset.isCustom) {
+                    preset
+                } else {
+                    val equipmentAdapted = OnboardingLogic.adaptPresetForEquipment(
+                        preset = preset,
+                        gymAccess = result.gymAccessMode,
+                        ownedEquipment = result.ownedEquipment,
+                        exerciseLibrary = current.exerciseLibrary,
+                    )
+                    val withMartialArts = OnboardingLogic.integrateMartialArtsIntoPreset(
+                        preset = equipmentAdapted,
+                        selectedArts = result.selectedMartialArts,
+                        gymAccess = result.gymAccessMode,
+                        ownedEquipment = result.ownedEquipment,
+                        goals = result.goals,
+                        exerciseLibrary = current.exerciseLibrary,
+                        experience = result.experienceLevel,
+                    )
+                    OnboardingLogic.applyPriorityMusclesToPreset(
+                        preset = withMartialArts,
+                        priorityMuscles = effectivePriorityMuscles,
+                        gymAccess = result.gymAccessMode,
+                        ownedEquipment = result.ownedEquipment,
+                        exerciseLibrary = current.exerciseLibrary,
+                        experience = result.experienceLevel,
+                    )
+                }
+            }
+            val recommendedRestSec = OnboardingLogic.recommendedRestSecondsForGoals(
+                goals = result.goals,
+                focus = derivedFocus,
+                experience = result.experienceLevel,
+            )
+            val enableMealReminders = result.goals.isEmpty() || result.goals.any {
+                it == OnboardingGoal.Nutrition ||
+                    it == OnboardingGoal.FatLoss ||
+                    it == OnboardingGoal.BuildMuscle
             }
             val updatedSplit = integratedPreset?.let { cloneSplitDays(it.days, "split") } ?: current.weeklySplit
             val updatedActivePresetId = integratedPreset?.id ?: current.activeWeeklyPresetId
@@ -261,8 +335,11 @@ class ZyqonAppStore(
             }
 
             val updatedTargets = if (result.scaleMuscleTargets) {
-                val perMuscle = OnboardingLogic.recommendedWeeklySetsForExperience(result.experienceLevel)
-                current.muscleTargets.map { it.copy(targetSets = perMuscle) }
+                OnboardingLogic.computeMuscleTargetsForOnboarding(
+                    baseTargets = current.muscleTargets,
+                    experience = result.experienceLevel,
+                    priorityMuscles = effectivePriorityMuscles,
+                )
             } else {
                 current.muscleTargets
             }
@@ -292,7 +369,10 @@ class ZyqonAppStore(
                     gymAccessMode = result.gymAccessMode,
                     ownedEquipment = result.ownedEquipment,
                     selectedMartialArts = result.selectedMartialArts,
+                    priorityMuscles = effectivePriorityMuscles,
                     goalPace = result.goalPace,
+                    defaultRestSeconds = recommendedRestSec,
+                    mealReminders = enableMealReminders,
                 ),
             )
         }
@@ -332,6 +412,11 @@ class ZyqonAppStore(
                     athleteGender = partial.athleteGender,
                     useMetricUnits = partial.useMetricUnits,
                     selectedMartialArts = partial.selectedMartialArts,
+                    priorityMuscles = if (OnboardingGoal.BuildMuscle in partial.goals) {
+                        partial.priorityMuscles.take(OnboardingLogic.MaxPriorityMuscles).toSet()
+                    } else {
+                        emptySet()
+                    },
                 ),
             )
         }
@@ -398,6 +483,133 @@ class ZyqonAppStore(
         updatePreferences { it.copy(selectedMartialArts = styles) }
     }
 
+    fun setEquipmentProfile(mode: GymAccessMode, ownedEquipment: Set<String>) {
+        val cleaned = if (mode == GymAccessMode.HomeGear) {
+            ownedEquipment.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        } else {
+            emptySet()
+        }
+        updatePreferences { it.copy(gymAccessMode = mode, ownedEquipment = cleaned) }
+    }
+
+    fun setGoalPace(pace: GoalPace) {
+        updatePreferences { it.copy(goalPace = pace) }
+    }
+
+    fun setTrainingDayFueling(enabled: Boolean) {
+        updatePreferences { it.copy(trainingDayFueling = enabled) }
+    }
+
+    fun transitionToPhaseAndRecalculate(phase: TrainingPhase): SmartTargetRecalcResult {
+        synchronized(storeLock) {
+            val current = _state.value
+            val updatedTargetWeight = if (phase == TrainingPhase.Maintain) {
+                current.bodyWeightKg
+            } else {
+                current.targetWeightKg
+            }
+            val staged = current.copy(
+                targetWeightKg = updatedTargetWeight,
+                preferences = current.preferences.copy(trainingPhase = phase),
+            )
+            _state.value = staged
+            return recalculateSmartTargets()
+        }
+    }
+
+    fun setPriorityMuscles(
+        muscles: Set<PriorityMuscleGroup>,
+        rescaleTargets: Boolean = false,
+    ) {
+        val clamped = muscles.take(OnboardingLogic.MaxPriorityMuscles).toSet()
+        updateAndPersist { current ->
+            val updatedTargets = if (rescaleTargets) {
+                OnboardingLogic.computeMuscleTargetsForOnboarding(
+                    baseTargets = current.muscleTargets,
+                    experience = current.experienceLevel,
+                    priorityMuscles = clamped,
+                )
+            } else {
+                current.muscleTargets
+            }
+            current.copy(
+                muscleTargets = updatedTargets,
+                preferences = current.preferences.copy(priorityMuscles = clamped),
+            )
+        }
+    }
+
+    data class SmartTargetRecalcResult(
+        val calorieGoal: Int,
+        val proteinGoalG: Int,
+        val hydrationGoalMl: Int,
+    )
+
+    fun recalculateSmartTargets(): SmartTargetRecalcResult {
+        return synchronized(storeLock) {
+            val current = _state.value
+            val prefs = current.preferences
+            val effectiveDelta = OnboardingLogic.effectiveCalorieDelta(
+                bodyWeightKg = current.bodyWeightKg,
+                targetWeightKg = current.targetWeightKg,
+                phase = prefs.trainingPhase,
+                pace = prefs.goalPace,
+                goals = prefs.onboardingGoals,
+            )
+            val isRecomp = OnboardingLogic.isRecompSelection(
+                bodyWeightKg = current.bodyWeightKg,
+                targetWeightKg = current.targetWeightKg,
+                goals = prefs.onboardingGoals,
+            )
+            val smart = estimateSmartNutritionGoals(
+                gender = prefs.athleteGender,
+                ageYears = current.ageYears,
+                heightCm = current.heightCm,
+                bodyWeightKg = current.bodyWeightKg,
+                targetWeightKg = current.targetWeightKg,
+                weeklyWorkouts = prefs.weeklyGoal,
+                trainingFocus = prefs.trainingFocus,
+                trainingPhase = prefs.trainingPhase,
+                overrideCalorieDelta = effectiveDelta,
+                isRecomp = isRecomp,
+            )
+            val nextCal = smart.calorieGoal.coerceIn(1000, 6000)
+            val nextProtein = smart.proteinGoalG.coerceIn(30, 350)
+            val nextCarbs = smart.carbsGoalG.coerceIn(20, 700)
+            val nextFat = smart.fatGoalG.coerceIn(15, 250)
+            val nextHydration = OnboardingLogic.recommendedHydrationMl(
+                bodyWeightKg = current.bodyWeightKg,
+                heightCm = current.heightCm,
+                weeklyDays = prefs.weeklyGoal,
+            ).coerceIn(750, 6000)
+            val nextTargets = OnboardingLogic.computeMuscleTargetsForOnboarding(
+                baseTargets = current.muscleTargets,
+                experience = current.experienceLevel,
+                priorityMuscles = prefs.priorityMuscles,
+            )
+            val next = current.copy(
+                food = current.food.copy(
+                    calorieGoal = nextCal,
+                    proteinGoalG = nextProtein,
+                    carbsGoalG = nextCarbs,
+                    fatGoalG = nextFat,
+                ),
+                hydration = current.hydration.copy(goalMl = nextHydration),
+                muscleTargets = nextTargets,
+            )
+            _state.value = next
+            persistStateLocked(next)
+            next to SmartTargetRecalcResult(
+                calorieGoal = nextCal,
+                proteinGoalG = nextProtein,
+                hydrationGoalMl = nextHydration,
+            )
+        }.let { (next, result) ->
+            onStatePersisted?.invoke(next)
+            result
+        }
+    }
+
     fun updateNutritionGoals(
         calorieGoal: Int,
         proteinGoalG: Int,
@@ -411,6 +623,41 @@ class ZyqonAppStore(
                     proteinGoalG = proteinGoalG.coerceIn(30, 350),
                     carbsGoalG = carbsGoalG.coerceIn(20, 700),
                     fatGoalG = fatGoalG.coerceIn(15, 250),
+                ),
+            )
+        }
+    }
+
+    fun applyWeeklyCalorieCheckIn(
+        calorieGoal: Int,
+        carbsGoalG: Int,
+    ) {
+        val todayIso = LocalDate.now().toString()
+        updateAndPersist { current ->
+            current.copy(
+                food = current.food.copy(
+                    calorieGoal = calorieGoal.coerceIn(1000, 6000),
+                    carbsGoalG = carbsGoalG.coerceIn(20, 700),
+                ),
+                preferences = current.preferences.copy(
+                    lastCalorieCheckInDateIso = todayIso,
+                ),
+            )
+        }
+    }
+
+    fun dismissGoalNudge(nudgeId: String) {
+        val todayIso = _state.value.currentDateIso.ifBlank { LocalDate.now().toString() }
+        val cutoff = runCatching { LocalDate.parse(todayIso) }.getOrElse { LocalDate.now() }.minusDays(14)
+        updateAndPersist { current ->
+            val pruned = current.preferences.dismissedGoalNudges.filterValues { iso ->
+                val parsed = runCatching { LocalDate.parse(iso) }.getOrNull()
+                parsed != null && !parsed.isBefore(cutoff)
+            }
+            current.copy(
+                preferences = current.preferences.copy(
+                    dismissedGoalNudges = pruned + (nudgeId to todayIso),
+                    lastNudgeDismissedDateIso = todayIso,
                 ),
             )
         }
@@ -461,12 +708,12 @@ class ZyqonAppStore(
     }
 
     fun addCustomExercise(exercise: ExerciseDefinition): Boolean {
-        synchronized(storeLock) {
+        return synchronized(storeLock) {
             val current = _state.value
             val trimmedName = exercise.name.trim()
-            if (trimmedName.isEmpty()) return false
+            if (trimmedName.isEmpty()) return@synchronized null
             val duplicate = ZyqonMuscleCatalog.findDuplicateExercises(current.exerciseLibrary, trimmedName)
-            if (duplicate.exactMatch != null) return false
+            if (duplicate.exactMatch != null) return@synchronized null
 
             val primary = exercise.primaryMuscles.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val secondary = exercise.secondaryMuscles
@@ -493,22 +740,25 @@ class ZyqonAppStore(
             val next = current.copy(exerciseLibrary = updatedLibrary)
             _state.value = next
             persistStateLocked(next)
-            return true
-        }
+            next
+        }?.let { next ->
+            onStatePersisted?.invoke(next)
+            true
+        } ?: false
     }
 
     fun updateCustomExercise(updated: ExerciseDefinition): Boolean {
-        synchronized(storeLock) {
+        return synchronized(storeLock) {
             val current = _state.value
             val existing = current.exerciseLibrary.firstOrNull { it.id == updated.id && it.isCustom }
-                ?: return false
+                ?: return@synchronized null
             val trimmedName = updated.name.trim()
-            if (trimmedName.isEmpty()) return false
+            if (trimmedName.isEmpty()) return@synchronized null
             val duplicate = ZyqonMuscleCatalog.findDuplicateExercises(
                 current.exerciseLibrary.filterNot { it.id == updated.id },
                 trimmedName,
             )
-            if (duplicate.exactMatch != null) return false
+            if (duplicate.exactMatch != null) return@synchronized null
 
             val primary = updated.primaryMuscles.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             val secondary = updated.secondaryMuscles
@@ -562,19 +812,76 @@ class ZyqonAppStore(
             )
             _state.value = next
             persistStateLocked(next)
-            return true
-        }
+            next
+        }?.let { next ->
+            onStatePersisted?.invoke(next)
+            true
+        } ?: false
     }
 
     fun deleteCustomExercise(exerciseId: String): Boolean {
-        synchronized(storeLock) {
+        val persisted = synchronized(storeLock) {
             val current = _state.value
             val updatedLibrary = current.exerciseLibrary.filterNot { it.id == exerciseId && it.isCustom }
-            if (updatedLibrary.size == current.exerciseLibrary.size) return false
-            val next = current.copy(exerciseLibrary = updatedLibrary)
+            if (updatedLibrary.size == current.exerciseLibrary.size) return@synchronized null
+            val updatedRoutines = current.routines.map { routine ->
+                val filtered = normalizeSupersetGroups(routine.exercises.filterNot { it.exerciseId == exerciseId })
+                if (filtered.size == routine.exercises.size) {
+                    routine
+                } else {
+                    val derivedMuscles = ZyqonMuscleCatalog.mapToRoutineTargetMuscles(filtered, updatedLibrary)
+                    routine.copy(
+                        exercises = filtered,
+                        muscles = derivedMuscles,
+                        durationMinutes = estimateRoutineDurationMinutes(filtered),
+                    )
+                }
+            }
+            val updatedSplit = current.weeklySplit.map { day ->
+                val filtered = normalizeSupersetGroups(day.exercises.filterNot { it.exerciseId == exerciseId })
+                if (filtered.size == day.exercises.size) {
+                    day
+                } else {
+                    val isNowRest = filtered.isEmpty()
+                    day.copy(
+                        exercises = filtered,
+                        focusLabel = buildFocusLabel(day.fullName, filtered, { id -> updatedLibrary.firstOrNull { it.id == id } }, isRest = isNowRest),
+                        durationMinutes = if (isNowRest) 0 else estimateRoutineDurationMinutes(filtered),
+                        isRecoveryOrRest = isNowRest,
+                        ctaLabel = if (isNowRest) "Start Recovery" else day.ctaLabel,
+                    )
+                }
+            }
+            val next = current.copy(
+                exerciseLibrary = updatedLibrary,
+                routines = updatedRoutines,
+                weeklySplit = updatedSplit,
+                exercisePbs = current.exercisePbs - exerciseId,
+                lastExerciseSessions = current.lastExerciseSessions - exerciseId,
+                exerciseNotes = current.exerciseNotes - exerciseId,
+                exerciseHistory = current.exerciseHistory - exerciseId,
+            )
             _state.value = next
             persistStateLocked(next)
-            return true
+            next
+        }
+        return if (persisted != null) {
+            onStatePersisted?.invoke(persisted)
+            true
+        } else {
+            false
+        }
+    }
+
+    fun setExerciseNote(exerciseId: String, note: String) {
+        val clean = note.trim().take(200)
+        updateAndPersist { current ->
+            val updatedNotes = if (clean.isBlank()) {
+                current.exerciseNotes - exerciseId
+            } else {
+                current.exerciseNotes + (exerciseId to clean)
+            }
+            current.copy(exerciseNotes = updatedNotes)
         }
     }
 
@@ -640,6 +947,19 @@ class ZyqonAppStore(
         put("setsRestActive", draft.setsRestActive)
         put("setsRestRemainingSec", draft.setsRestRemainingSec)
         put("savedAtEpochMs", draft.savedAtEpochMs)
+        put("completedWarmUpsByExercise", JSONObject().apply {
+            draft.completedWarmUpsByExercise.forEach { (id, set) ->
+                put(id, JSONArray(set.toList()))
+            }
+        })
+        put("deloadApplied", draft.deloadApplied)
+        put("deloadDismissed", draft.deloadDismissed)
+        put("completedTimedRoundsByExercise", JSONObject().apply {
+            draft.completedTimedRoundsByExercise.forEach { (id, count) -> put(id, count) }
+        })
+        put("bestTimedWorkSecByExercise", JSONObject().apply {
+            draft.bestTimedWorkSecByExercise.forEach { (id, sec) -> put(id, sec) }
+        })
     }
 
     private fun decodeActiveWorkoutDraft(o: JSONObject): ActiveWorkoutDraft? {
@@ -720,10 +1040,44 @@ class ZyqonAppStore(
                 }
             }
         }
+        val warmUpsObj = o.optJSONObject("completedWarmUpsByExercise")
+        val completedWarmUps = buildMap<String, Set<Int>> {
+            if (warmUpsObj != null) {
+                val keys = warmUpsObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = warmUpsObj.optJSONArray(key) ?: continue
+                    val set = buildSet {
+                        for (i in 0 until arr.length()) add(arr.getInt(i))
+                    }
+                    if (set.isNotEmpty()) put(key, set)
+                }
+            }
+        }
+        val timedRoundsObj = o.optJSONObject("completedTimedRoundsByExercise")
+        val timedRounds = buildMap<String, Int> {
+            if (timedRoundsObj != null) {
+                val keys = timedRoundsObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    put(key, timedRoundsObj.optInt(key, 0).coerceAtLeast(0))
+                }
+            }
+        }
+        val bestTimedObj = o.optJSONObject("bestTimedWorkSecByExercise")
+        val bestTimed = buildMap<String, Int> {
+            if (bestTimedObj != null) {
+                val keys = bestTimedObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    put(key, bestTimedObj.optInt(key, 0).coerceAtLeast(0))
+                }
+            }
+        }
         return ActiveWorkoutDraft(
             routineTitle = o.optString("routineTitle", "Workout"),
             muscles = decodeStringList(o.optJSONArray("muscles")),
-            exercises = exercises,
+            exercises = normalizeSupersetGroups(exercises),
             category = WorkoutCategory.entries.firstOrNull { it.name == o.optString("category") },
             currentIndex = o.optInt("currentIndex", 0).coerceIn(0, exercises.lastIndex),
             isPaused = o.optBoolean("isPaused", false),
@@ -739,16 +1093,22 @@ class ZyqonAppStore(
             setsRestActive = o.optBoolean("setsRestActive", false),
             setsRestRemainingSec = o.optInt("setsRestRemainingSec", 0).coerceAtLeast(0),
             savedAtEpochMs = o.optLong("savedAtEpochMs", 0L),
+            completedWarmUpsByExercise = completedWarmUps,
+            deloadApplied = o.optBoolean("deloadApplied", false),
+            deloadDismissed = o.optBoolean("deloadDismissed", false),
+            completedTimedRoundsByExercise = timedRounds,
+            bestTimedWorkSecByExercise = bestTimed,
         )
     }
 
     fun saveRoutine(routine: WorkoutRoutine) {
+        val normalizedRoutine = routine.copy(exercises = normalizeSupersetGroups(routine.exercises))
         updateAndPersist { current ->
-            val exists = current.routines.any { it.id == routine.id }
+            val exists = current.routines.any { it.id == normalizedRoutine.id }
             val updatedRoutines = if (exists) {
-                current.routines.map { if (it.id == routine.id) routine else it }
+                current.routines.map { if (it.id == normalizedRoutine.id) normalizedRoutine else it }
             } else {
-                listOf(routine) + current.routines
+                listOf(normalizedRoutine) + current.routines
             }
             current.copy(routines = updatedRoutines)
         }
@@ -768,11 +1128,10 @@ class ZyqonAppStore(
                 routines = current.routines.map { routine ->
                     if (routine.id == routineId) {
                         val updatedExercises = routine.exercises + planned
-                        val derivedMuscles = updatedExercises
-                            .mapNotNull { current.exerciseById(it.exerciseId) }
-                            .flatMap { it.primaryMuscles.ifEmpty { it.muscles.take(1) } }
-                            .distinct()
-                            .ifEmpty { routine.muscles }
+                        val derivedMuscles = ZyqonMuscleCatalog.mapToRoutineTargetMuscles(
+                            updatedExercises,
+                            current.exerciseLibrary,
+                        ).ifEmpty { routine.muscles }
                         routine.copy(
                             exercises = updatedExercises,
                             muscles = derivedMuscles,
@@ -792,11 +1151,21 @@ class ZyqonAppStore(
                 weeklySplit = current.weeklySplit.map { day ->
                     if (day.key == dayKey) {
                         val updated = day.exercises + planned
+                        val nextFocus = buildFocusLabel(day.fullName, updated, current::exerciseById, isRest = false)
+                        val isDefaultRestTitle = day.title.equals("Rest Day", ignoreCase = true) ||
+                            day.title.equals("Rest", ignoreCase = true) ||
+                            day.title.equals("Active Recovery", ignoreCase = true)
                         day.copy(
+                            title = if (day.isRecoveryOrRest && isDefaultRestTitle) nextFocus.ifBlank { "Training Day" } else day.title,
                             exercises = updated,
-                            focusLabel = buildFocusLabel(day.fullName, updated, current::exerciseById, isRest = false),
+                            focusLabel = nextFocus,
                             durationMinutes = estimateRoutineDurationMinutes(updated),
                             isRecoveryOrRest = false,
+                            ctaLabel = if (day.isRecoveryOrRest || day.ctaLabel.equals("Start Recovery", ignoreCase = true)) {
+                                "Start Session"
+                            } else {
+                                day.ctaLabel
+                            },
                         )
                     } else {
                         day
@@ -811,9 +1180,11 @@ class ZyqonAppStore(
             current.copy(
                 weeklySplit = current.weeklySplit.map { day ->
                     if (day.key == dayKey) {
-                        val updated = day.exercises.map { ex ->
-                            if (ex.id == updatedPlanned.id) updatedPlanned else ex
-                        }
+                        val updated = normalizeSupersetGroups(
+                            day.exercises.map { ex ->
+                                if (ex.id == updatedPlanned.id) updatedPlanned else ex
+                            },
+                        )
                         day.copy(
                             exercises = updated,
                             focusLabel = buildFocusLabel(day.fullName, updated, current::exerciseById, isRest = day.isRecoveryOrRest),
@@ -835,7 +1206,7 @@ class ZyqonAppStore(
                         val mutable = day.exercises.toMutableList()
                         val item = mutable.removeAt(fromIndex)
                         mutable.add(toIndex, item)
-                        day.copy(exercises = mutable)
+                        day.copy(exercises = normalizeSupersetGroups(mutable))
                     } else {
                         day
                     }
@@ -849,12 +1220,43 @@ class ZyqonAppStore(
             current.copy(
                 weeklySplit = current.weeklySplit.map { day ->
                     if (day.key == dayKey) {
-                        val updated = day.exercises.filterNot { it.id == plannedId }
+                        val updated = normalizeSupersetGroups(day.exercises.filterNot { it.id == plannedId })
+                        val isNowRest = updated.isEmpty()
                         day.copy(
                             exercises = updated,
-                            focusLabel = buildFocusLabel(day.fullName, updated, current::exerciseById, day.isRecoveryOrRest),
-                            durationMinutes = estimateRoutineDurationMinutes(updated),
+                            focusLabel = buildFocusLabel(day.fullName, updated, current::exerciseById, isRest = isNowRest),
+                            durationMinutes = if (isNowRest) 0 else estimateRoutineDurationMinutes(updated),
+                            isRecoveryOrRest = isNowRest,
+                            ctaLabel = if (isNowRest) "Start Recovery" else day.ctaLabel,
                         )
+                    } else {
+                        day
+                    }
+                },
+            )
+        }
+    }
+
+    fun toggleSupersetWithNextInWeeklyDay(dayKey: String, index: Int) {
+        updateAndPersist { current ->
+            current.copy(
+                weeklySplit = current.weeklySplit.map { day ->
+                    if (day.key == dayKey) {
+                        day.copy(exercises = toggleSupersetLinkBetween(day.exercises, index))
+                    } else {
+                        day
+                    }
+                },
+            )
+        }
+    }
+
+    fun unlinkSupersetInWeeklyDay(dayKey: String, index: Int) {
+        updateAndPersist { current ->
+            current.copy(
+                weeklySplit = current.weeklySplit.map { day ->
+                    if (day.key == dayKey) {
+                        day.copy(exercises = unlinkFromSuperset(day.exercises, index))
                     } else {
                         day
                     }
@@ -898,9 +1300,9 @@ class ZyqonAppStore(
         name: String,
         description: String = "",
     ): WeeklyPlanPreset? {
-        synchronized(storeLock) {
+        return synchronized(storeLock) {
             val trimmedName = name.trim()
-            if (trimmedName.isEmpty()) return null
+            if (trimmedName.isEmpty()) return@synchronized null
             val current = _state.value
             val clonedDays = cloneSplitDays(current.weeklySplit, "preset")
             val activeDays = clonedDays.count { !it.isRecoveryOrRest }
@@ -917,7 +1319,10 @@ class ZyqonAppStore(
             )
             _state.value = next
             persistStateLocked(next)
-            return created
+            next to created
+        }?.let { (next, created) ->
+            onStatePersisted?.invoke(next)
+            created
         }
     }
 
@@ -926,10 +1331,10 @@ class ZyqonAppStore(
         name: String? = null,
         description: String? = null,
     ): Boolean {
-        synchronized(storeLock) {
+        return synchronized(storeLock) {
             val current = _state.value
             val existing = current.weeklyPresets.firstOrNull { it.id == presetId && it.isCustom }
-                ?: return false
+                ?: return@synchronized null
             val clonedDays = cloneSplitDays(current.weeklySplit, "preset")
             val updated = existing.copy(
                 name = name?.trim()?.takeIf { it.isNotEmpty() } ?: existing.name,
@@ -942,28 +1347,53 @@ class ZyqonAppStore(
             )
             _state.value = next
             persistStateLocked(next)
-            return true
-        }
+            next
+        }?.let { next ->
+            onStatePersisted?.invoke(next)
+            true
+        } ?: false
     }
 
     fun applyWeeklyPreset(
         presetId: String,
         syncWeeklyGoal: Boolean = false,
     ): Boolean {
-        synchronized(storeLock) {
+        return synchronized(storeLock) {
             val current = _state.value
-            val preset = current.weeklyPresets.firstOrNull { it.id == presetId } ?: return false
+            val preset = current.weeklyPresets.firstOrNull { it.id == presetId } ?: return@synchronized null
             val todayIso = LocalDate.now().toString()
-            val resolvedPreset = if (!preset.isCustom && current.preferences.selectedMartialArts.isNotEmpty()) {
-                OnboardingLogic.integrateMartialArtsIntoPreset(
+            val resolvedPreset = if (!preset.isCustom) {
+                val equipmentAdapted = OnboardingLogic.adaptPresetForEquipment(
                     preset = preset,
-                    selectedArts = current.preferences.selectedMartialArts,
                     gymAccess = current.preferences.gymAccessMode,
                     ownedEquipment = current.preferences.ownedEquipment,
-                    goals = current.preferences.onboardingGoals,
                     exerciseLibrary = current.exerciseLibrary,
-                    experience = current.experienceLevel,
                 )
+                val withMartialArts = if (current.preferences.selectedMartialArts.isNotEmpty()) {
+                    OnboardingLogic.integrateMartialArtsIntoPreset(
+                        preset = equipmentAdapted,
+                        selectedArts = current.preferences.selectedMartialArts,
+                        gymAccess = current.preferences.gymAccessMode,
+                        ownedEquipment = current.preferences.ownedEquipment,
+                        goals = current.preferences.onboardingGoals,
+                        exerciseLibrary = current.exerciseLibrary,
+                        experience = current.experienceLevel,
+                    )
+                } else {
+                    equipmentAdapted
+                }
+                if (current.preferences.priorityMuscles.isNotEmpty()) {
+                    OnboardingLogic.applyPriorityMusclesToPreset(
+                        preset = withMartialArts,
+                        priorityMuscles = current.preferences.priorityMuscles,
+                        gymAccess = current.preferences.gymAccessMode,
+                        ownedEquipment = current.preferences.ownedEquipment,
+                        exerciseLibrary = current.exerciseLibrary,
+                        experience = current.experienceLevel,
+                    )
+                } else {
+                    withMartialArts
+                }
             } else {
                 preset
             }
@@ -983,44 +1413,82 @@ class ZyqonAppStore(
             )
             _state.value = next
             persistStateLocked(next)
-            return true
-        }
+            next
+        }?.let { next ->
+            onStatePersisted?.invoke(next)
+            true
+        } ?: false
     }
 
     fun deleteWeeklyPreset(presetId: String): Boolean {
-        synchronized(storeLock) {
+        val persisted = synchronized(storeLock) {
             val current = _state.value
             val updatedPresets = current.weeklyPresets.filterNot { it.id == presetId && it.isCustom }
-            if (updatedPresets.size == current.weeklyPresets.size) return false
+            if (updatedPresets.size == current.weeklyPresets.size) return@synchronized null
             val next = current.copy(
                 weeklyPresets = updatedPresets,
                 activeWeeklyPresetId = current.activeWeeklyPresetId?.takeUnless { it == presetId },
             )
             _state.value = next
             persistStateLocked(next)
-            return true
+            next
+        }
+        return if (persisted != null) {
+            onStatePersisted?.invoke(persisted)
+            true
+        } else {
+            false
         }
     }
 
     fun recordCompletedWorkout(
         summary: CompletedWorkoutLog,
         performances: List<LoggedExercisePerformance> = emptyList(),
-    ) {
+    ): List<SessionPersonalRecord> {
         val today = LocalDate.now()
         val todayIso = today.toString()
         val dateLabel = today.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
 
-        updateAndPersist { current ->
+        return synchronized(storeLock) {
+            val current = _state.value
+            val brokenPrs = detectSessionPersonalRecords(
+                performances = performances,
+                previousPbs = current.exercisePbs,
+                exerciseLookup = current::exerciseById,
+            )
             val updatedPbs = current.exercisePbs.toMutableMap()
+            val updatedLastSessions = current.lastExerciseSessions.toMutableMap()
+            val updatedExerciseHistory = current.exerciseHistory.toMutableMap()
+            val bestLastSessionByExercise = mutableMapOf<String, LoggedExercisePerformance>()
             performances.forEach { perf ->
                 if (perf.maxRepsOrSeconds <= 0) return@forEach
-                val prev = updatedPbs[perf.exerciseId]
-                val isNewBest = if (prev == null) {
+                val newPoint = ExerciseSessionPoint(
+                    dateIso = todayIso,
+                    weightKg = perf.maxWeightKg,
+                    repsOrSeconds = perf.maxRepsOrSeconds,
+                    trackingMode = perf.trackingMode,
+                )
+                val existingList = updatedExerciseHistory[perf.exerciseId].orEmpty()
+                val sameDay = existingList.firstOrNull { it.dateIso == todayIso }
+                val keepNew = if (sameDay == null) {
                     true
-                } else if (perf.trackingMode == ExerciseTrackingMode.TimeBased) {
-                    perf.maxRepsOrSeconds > prev.reps
+                } else if (perf.trackingMode == ExerciseTrackingMode.TimeBased || (perf.maxWeightKg <= 0.0 && sameDay.weightKg <= 0.0)) {
+                    newPoint.repsOrSeconds >= sameDay.repsOrSeconds
                 } else {
-                    perf.maxWeightKg > prev.weightKg ||
+                    estimateOneRepMaxKg(newPoint.weightKg, newPoint.repsOrSeconds) >=
+                        estimateOneRepMaxKg(sameDay.weightKg, sameDay.repsOrSeconds)
+                }
+                if (keepNew) {
+                    updatedExerciseHistory[perf.exerciseId] = (existingList.filterNot { it.dateIso == todayIso } + newPoint)
+                        .sortedBy { it.dateIso }
+                        .takeLast(24)
+                }
+                val prev = updatedPbs[perf.exerciseId]
+                val isNewBest = when {
+                    prev == null -> true
+                    prev.trackingMode != perf.trackingMode -> false // Don't corrupt PB across tracking modes
+                    perf.trackingMode == ExerciseTrackingMode.TimeBased -> perf.maxRepsOrSeconds > prev.reps
+                    else -> perf.maxWeightKg > prev.weightKg ||
                         (perf.maxWeightKg == prev.weightKg && perf.maxRepsOrSeconds > prev.reps)
                 }
                 if (isNewBest) {
@@ -1028,20 +1496,52 @@ class ZyqonAppStore(
                         weightKg = perf.maxWeightKg,
                         reps = perf.maxRepsOrSeconds,
                         dateLabel = dateLabel,
+                        trackingMode = perf.trackingMode,
                     )
                 }
+                if (perf.trackingMode == ExerciseTrackingMode.SetsReps) {
+                    val existingBest = bestLastSessionByExercise[perf.exerciseId]
+                    val isStronger = existingBest == null ||
+                        perf.maxWeightKg > existingBest.maxWeightKg ||
+                        (perf.maxWeightKg == existingBest.maxWeightKg && perf.maxRepsOrSeconds >= existingBest.maxRepsOrSeconds)
+                    if (isStronger) {
+                        bestLastSessionByExercise[perf.exerciseId] = perf
+                    }
+                }
+            }
+            bestLastSessionByExercise.forEach { (exId, perf) ->
+                val safeCompleted = perf.completedSets.coerceAtLeast(1)
+                val safeTargetSets = perf.targetSets.coerceAtLeast(safeCompleted)
+                val safeTargetReps = perf.targetReps.coerceAtLeast(1)
+                updatedLastSessions[exId] = ExerciseLastSession(
+                    weightKg = perf.maxWeightKg,
+                    repsOrSeconds = perf.maxRepsOrSeconds,
+                    setsCompleted = safeCompleted,
+                    targetSets = safeTargetSets,
+                    targetReps = safeTargetReps,
+                    dateIso = todayIso,
+                    allSetsMetTarget = perf.allSetsMetTarget,
+                )
             }
 
             val updatedHistory = (listOf(summary) + current.history)
                 .sortedByDescending { it.dateIso }
-            reconcileDerivedFields(
+            val next = reconcileDerivedFields(
                 current.copy(
                     totalLifetimeWorkouts = current.totalLifetimeWorkouts + 1,
                     history = updatedHistory,
                     exercisePbs = updatedPbs,
+                    lastExerciseSessions = updatedLastSessions,
+                    exerciseHistory = updatedExerciseHistory,
                 ),
                 todayIso,
             )
+            _state.value = next
+            persistStateLocked(next)
+            next to brokenPrs
+        }.let { (next, brokenPrs) ->
+            onStatePersisted?.invoke(next)
+            brokenPrs
         }
     }
 
@@ -1100,15 +1600,106 @@ class ZyqonAppStore(
     fun deleteWorkoutLog(logId: String) {
         val todayIso = LocalDate.now().toString()
         updateAndPersist { current ->
+            val deleted = current.history.firstOrNull { it.id == logId } ?: return@updateAndPersist current
             val updatedHistory = current.history.filterNot { it.id == logId }
+            val updatedPbs = current.exercisePbs.toMutableMap()
+            val updatedLastSessions = current.lastExerciseSessions.toMutableMap()
+            val updatedExerciseHistory = current.exerciseHistory.toMutableMap()
+            val dateFmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
+            deleted.exerciseSets.keys.forEach { exId ->
+                val stillLoggedSameDay = updatedHistory.any {
+                    it.dateIso == deleted.dateIso && exId in it.exerciseSets.keys
+                }
+                if (!stillLoggedSameDay) {
+                    val remainingPoints = updatedExerciseHistory[exId].orEmpty()
+                        .filterNot { it.dateIso == deleted.dateIso }
+                    if (remainingPoints.isEmpty()) {
+                        updatedExerciseHistory.remove(exId)
+                        if (updatedHistory.none { exId in it.exerciseSets.keys }) {
+                            updatedPbs.remove(exId)
+                        }
+                    } else {
+                        updatedExerciseHistory[exId] = remainingPoints
+                        val bestPoint = remainingPoints.maxWithOrNull { a, b ->
+                            if (a.trackingMode == ExerciseTrackingMode.TimeBased || (a.weightKg <= 0.0 && b.weightKg <= 0.0)) {
+                                a.repsOrSeconds.compareTo(b.repsOrSeconds)
+                            } else {
+                                val wCmp = a.weightKg.compareTo(b.weightKg)
+                                if (wCmp != 0) wCmp else a.repsOrSeconds.compareTo(b.repsOrSeconds)
+                            }
+                        }
+                        if (bestPoint != null) {
+                            val label = runCatching { LocalDate.parse(bestPoint.dateIso).format(dateFmt) }
+                                .getOrDefault(bestPoint.dateIso)
+                            updatedPbs[exId] = ExercisePersonalBest(
+                                weightKg = bestPoint.weightKg,
+                                reps = bestPoint.repsOrSeconds,
+                                dateLabel = label,
+                                trackingMode = bestPoint.trackingMode,
+                            )
+                        }
+                    }
+                    if (updatedLastSessions[exId]?.dateIso == deleted.dateIso) {
+                        updatedLastSessions.remove(exId)
+                    }
+                }
+            }
             val nextLifetime = (current.totalLifetimeWorkouts - 1).coerceAtLeast(updatedHistory.size)
             reconcileDerivedFields(
                 current.copy(
                     totalLifetimeWorkouts = nextLifetime,
                     history = updatedHistory,
+                    exercisePbs = updatedPbs,
+                    lastExerciseSessions = updatedLastSessions,
+                    exerciseHistory = updatedExerciseHistory,
                 ),
                 todayIso,
             )
+        }
+    }
+
+    fun resetExerciseBest(exerciseId: String) {
+        updateAndPersist { current ->
+            current.copy(
+                exercisePbs = current.exercisePbs - exerciseId,
+                lastExerciseSessions = current.lastExerciseSessions - exerciseId,
+                exerciseHistory = current.exerciseHistory - exerciseId,
+            )
+        }
+    }
+
+    fun logBodyMeasurements(
+        waistCm: Double?,
+        chestCm: Double?,
+        armsCm: Double?,
+        thighsCm: Double?,
+        hipsCm: Double?,
+        dateIso: String = _state.value.currentDateIso,
+    ) {
+        fun cleanCm(value: Double?): Double? =
+            value?.takeIf { !it.isNaN() && it > 0.0 }
+                ?.coerceIn(20.0, 220.0)
+                ?.let { (it * 10.0).roundToInt() / 10.0 }
+
+        val incoming = BodyMeasurementEntry(
+            dateIso = dateIso,
+            waistCm = cleanCm(waistCm),
+            chestCm = cleanCm(chestCm),
+            armsCm = cleanCm(armsCm),
+            thighsCm = cleanCm(thighsCm),
+            hipsCm = cleanCm(hipsCm),
+        )
+        updateAndPersist { current ->
+            val withoutDate = current.bodyMeasurements.filterNot { it.dateIso == dateIso }
+            val updated = if (incoming.hasAnyValue) {
+                (withoutDate + incoming)
+                    .sortedBy { it.dateIso }
+                    .takeLast(365)
+            } else {
+                withoutDate
+            }
+            current.copy(bodyMeasurements = updated)
         }
     }
 
@@ -1121,20 +1712,24 @@ class ZyqonAppStore(
     ) {
         val todayIso = LocalDate.now().toString()
         val cleanDur = durationMinutes.coerceIn(60, 960)
-        val cleanScore = score.coerceIn(40, 100)
+        val cleanScore = score.coerceIn(20, 100)
         updateAndPersist { current ->
             val filtered = current.sleep.logs.filterNot { it.dateIso == dateIso }
             val updatedLogs = (filtered + SleepLogEntry(dateIso, cleanDur, cleanScore, bedtime, wakeTime))
                 .sortedByDescending { it.dateIso }
             val latest = updatedLogs.firstOrNull()
             val today = runCatching { LocalDate.parse(todayIso) }.getOrElse { LocalDate.now() }
-            val weekly = computeWeeklySleepMinutes(updatedLogs, today)
+            val weekly = computeWeeklySleepMinutes(updatedLogs, today, current.preferences.weekStartDay.dayOfWeek)
             current.copy(
                 sleep = current.sleep.copy(
                     durationMinutes = latest?.durationMinutes ?: cleanDur,
                     score = latest?.score ?: cleanScore,
                     bedtime = latest?.bedtime ?: bedtime,
                     wakeTime = latest?.wakeTime ?: wakeTime,
+                    deepPct = latest?.deepPct ?: 0,
+                    remPct = latest?.remPct ?: 0,
+                    lightPct = latest?.lightPct ?: 0,
+                    awakePct = latest?.awakePct ?: 0,
                     weeklyMinutes = weekly,
                     logs = updatedLogs,
                     currentDateIso = todayIso,
@@ -1160,8 +1755,8 @@ class ZyqonAppStore(
         servings: Double,
         dateIso: String = _state.value.currentDateIso,
         gramsLogged: Int? = null,
-    ) {
-        val factor = servings.coerceAtLeast(0.05)
+    ): LoggedFoodEntry {
+        val factor = servings.coerceAtLeast(0.005)
         val entry = LoggedFoodEntry(
             id = "food_${UUID.randomUUID()}",
             dateIso = dateIso,
@@ -1176,10 +1771,12 @@ class ZyqonAppStore(
             fatG = (item.fatG * factor).roundToInt(),
         )
         updateAndPersist { current ->
-            val updatedCatalog = if (current.food.catalog.none { it.id == item.id }) {
-                listOf(item) + current.food.catalog
-            } else {
-                current.food.catalog
+            val existingIdx = current.food.catalog.indexOfFirst { it.id == item.id }
+            val updatedCatalog = when {
+                existingIdx < 0 -> listOf(item) + current.food.catalog
+                item.id.startsWith("off_") || item.id.startsWith("custom_") ->
+                    current.food.catalog.toMutableList().apply { set(existingIdx, item) }
+                else -> current.food.catalog
             }
             current.copy(
                 food = current.food.copy(
@@ -1188,6 +1785,7 @@ class ZyqonAppStore(
                 ),
             )
         }
+        return entry
     }
 
     fun updateFoodEntry(
@@ -1207,7 +1805,7 @@ class ZyqonAppStore(
                         if (existing.id == entryId) {
                             existing.copy(
                                 mealType = mealType,
-                                servings = servings.coerceAtLeast(0.05),
+                                servings = servings.coerceAtLeast(0.005),
                                 gramsLogged = gramsLogged,
                                 calories = calories.coerceAtLeast(0),
                                 proteinG = proteinG.coerceAtLeast(0),
@@ -1227,7 +1825,8 @@ class ZyqonAppStore(
         sourceDateIso: String,
         targetDateIso: String,
         mealType: MealType? = null,
-    ) {
+    ): List<LoggedFoodEntry> {
+        var copied: List<LoggedFoodEntry> = emptyList()
         updateAndPersist { current ->
             val toCopy = current.food.entries.filter { entry ->
                 entry.dateIso == sourceDateIso && (mealType == null || entry.mealType == mealType)
@@ -1239,12 +1838,14 @@ class ZyqonAppStore(
                     dateIso = targetDateIso,
                 )
             }
+            copied = duplicates
             current.copy(
                 food = current.food.copy(
                     entries = duplicates + current.food.entries,
                 ),
             )
         }
+        return copied
     }
 
     fun removeFoodEntry(entryId: String) {
@@ -1269,6 +1870,76 @@ class ZyqonAppStore(
                 )
             }
         }
+    }
+
+    fun saveMealCombo(
+        name: String,
+        defaultMealType: MealType,
+        items: List<SavedMealItem>,
+    ): SavedMealCombo? {
+        val cleanName = name.trim().take(60)
+        val cleanItems = items.mapNotNull { item ->
+            val itemName = item.name.trim()
+            if (itemName.isBlank()) {
+                null
+            } else {
+                item.copy(
+                    name = itemName,
+                    servings = item.servings.coerceAtLeast(0.05),
+                    calories = item.calories.coerceAtLeast(0),
+                    proteinG = item.proteinG.coerceAtLeast(0),
+                    carbsG = item.carbsG.coerceAtLeast(0),
+                    fatG = item.fatG.coerceAtLeast(0),
+                )
+            }
+        }
+        if (cleanName.isBlank() || cleanItems.isEmpty()) return null
+        val combo = SavedMealCombo(
+            id = "meal_${UUID.randomUUID()}",
+            name = cleanName,
+            defaultMealType = defaultMealType,
+            items = cleanItems,
+        )
+        updateAndPersist { current ->
+            current.copy(
+                food = current.food.copy(
+                    savedMeals = (listOf(combo) + current.food.savedMeals).take(50),
+                ),
+            )
+        }
+        return combo
+    }
+
+    fun deleteSavedMealCombo(comboId: String) {
+        updateAndPersist { current ->
+            current.copy(
+                food = current.food.copy(
+                    savedMeals = current.food.savedMeals.filterNot { it.id == comboId },
+                ),
+            )
+        }
+    }
+
+    fun logSavedMealCombo(
+        comboId: String,
+        mealType: MealType? = null,
+        dateIso: String = _state.value.currentDateIso,
+    ): List<LoggedFoodEntry> {
+        val combo = _state.value.food.savedMeals.firstOrNull { it.id == comboId } ?: return emptyList()
+        if (combo.items.isEmpty()) return emptyList()
+        val entries = buildSavedMealEntries(
+            combo = combo,
+            mealType = mealType ?: combo.defaultMealType,
+            dateIso = dateIso,
+        )
+        updateAndPersist { current ->
+            current.copy(
+                food = current.food.copy(
+                    entries = entries + current.food.entries,
+                ),
+            )
+        }
+        return entries
     }
 
     fun addWater(
@@ -1302,6 +1973,20 @@ class ZyqonAppStore(
         }
     }
 
+    fun restoreWaterEntry(entry: WaterLogEntry) {
+        updateAndPersist { current ->
+            if (current.hydration.entries.any { it.id == entry.id }) {
+                current
+            } else {
+                current.copy(
+                    hydration = current.hydration.copy(
+                        entries = listOf(entry) + current.hydration.entries,
+                    ),
+                )
+            }
+        }
+    }
+
     fun recordRawSensorSteps(
         rawSinceBoot: Int,
         nowDateIso: String = LocalDate.now().toString(),
@@ -1309,10 +1994,12 @@ class ZyqonAppStore(
         if (rawSinceBoot < 0) return
         updateAndPersist { current ->
             val updatedSteps = applyRawStepsToState(current.steps, rawSinceBoot, nowDateIso)
-            current.copy(
-                currentDateIso = nowDateIso,
-                steps = updatedSteps,
-            )
+            val withSteps = current.copy(steps = updatedSteps)
+            if (current.currentDateIso != nowDateIso) {
+                reconcileDerivedFields(withSteps, nowDateIso)
+            } else {
+                withSteps
+            }
         }
     }
 
@@ -1464,24 +2151,38 @@ class ZyqonAppStore(
         encodeState(_state.value).toString(2)
     }
 
-    fun importRawStateJson(rawJson: String): Result<String> = synchronized(storeLock) {
-        runCatching {
-            val todayIso = LocalDate.now().toString()
-            val fallbackPrefs = _state.value.preferences
-            val (decoded, _) = decodeState(JSONObject(rawJson), fallbackPrefs, todayIso)
-            val reconciled = reconcileDerivedFields(decoded, todayIso).let { restored ->
-                restored.copy(
-                    preferences = restored.preferences.copy(hasCompletedOnboarding = true),
-                )
+    fun importRawStateJson(rawJson: String): Result<String> {
+        var persistedState: ZyqonAppState? = null
+        val result = synchronized(storeLock) {
+            runCatching {
+                val clean = ZyqonBackupManager.preValidateBackupText(rawJson).getOrThrow()
+                val root = try {
+                    JSONObject(clean)
+                } catch (_: org.json.JSONException) {
+                    throw ZyqonBackupManager.BackupValidationException("Invalid zqon backup file.")
+                }
+                ZyqonBackupManager.validateStateJsonObject(root).getOrThrow()
+                val todayIso = LocalDate.now().toString()
+                val fallbackPrefs = _state.value.preferences
+                val (decoded, _) = decodeState(root, fallbackPrefs, todayIso)
+                val reconciled = reconcileDerivedFields(decoded, todayIso)
+                val sanitized = sanitizeRestoredState(reconciled, todayIso)
+                _state.value = sanitized
+                _activeWorkoutDraft.value = null
+                preferences.edit()
+                    .remove(KEY_ACTIVE_WORKOUT_DRAFT_JSON)
+                    .apply()
+                persistStateLocked(sanitized)
+                persistedState = sanitized
+                ZyqonBackupManager.formatRestoreSummary(sanitized)
             }
-            _state.value = reconciled
-            persistStateLocked(reconciled)
-            "Restored ${reconciled.history.size} workouts & ${reconciled.routines.size} routines"
         }
+        persistedState?.let { onStatePersisted?.invoke(it) }
+        return result
     }
 
     fun resetAllData() {
-        synchronized(storeLock) {
+        val freshState = synchronized(storeLock) {
             val keepDarkMode = _state.value.preferences.darkMode
             val fresh = ZyqonInitialData.createDefaultState(
                 catalog = initialCatalog,
@@ -1496,10 +2197,13 @@ class ZyqonAppStore(
             preferences.edit()
                 .remove(KEY_APP_STATE_JSON)
                 .remove(KEY_ACTIVE_WORKOUT_DRAFT_JSON)
+                .remove(KEY_PENDING_WIDGET_WATER_JSON)
                 .putBoolean("pref_onboarding_completed", false)
                 .apply()
             persistStateLocked(fresh)
+            fresh
         }
+        onStatePersisted?.invoke(freshState)
     }
 
     private fun buildFocusLabel(
@@ -1539,6 +2243,13 @@ class ZyqonAppStore(
         }
         val latestSleep = state.sleep.logs.maxByOrNull { it.dateIso }
         val resolvedAge = computeAgeFromBirthday(state.birthdayIso, state.ageYears, today)
+        val yesterdayIso = today.minusDays(1).toString()
+        val medLastDate = state.meditation.lastSessionDateIso
+        val effectiveMedStreak = if (medLastDate == todayIso || medLastDate == yesterdayIso) {
+            state.meditation.streakDays
+        } else {
+            0
+        }
 
         return state.copy(
             currentDateIso = todayIso,
@@ -1546,6 +2257,7 @@ class ZyqonAppStore(
             streakDays = streak,
             lastWorkoutDateIso = lastDateIso,
             muscleTargets = updatedTargets,
+            meditation = state.meditation.copy(streakDays = effectiveMedStreak),
             food = state.food.copy(currentDateIso = todayIso),
             hydration = state.hydration.copy(currentDateIso = todayIso),
             steps = state.steps.copy(currentDateIso = todayIso),
@@ -1664,25 +2376,74 @@ class ZyqonAppStore(
                 it.name == preferences.getString("pref_body_visual_style", null)
             } ?: BodyVisualStyle.MuscleMap,
         )
+        val todayIso = LocalDate.now().toString()
+        val pendingWater = drainPendingWidgetWaterLocked()
         val raw = preferences.getString(KEY_APP_STATE_JSON, null)
-            ?: return ZyqonInitialData.createDefaultState(initialCatalog, initialFoodCatalog, fallbackPrefs)
+        if (raw == null) {
+            val base = ZyqonInitialData.createDefaultState(initialCatalog, initialFoodCatalog, fallbackPrefs)
+            return if (pendingWater.isNotEmpty()) {
+                val merged = base.copy(
+                    hydration = base.hydration.copy(entries = pendingWater + base.hydration.entries),
+                )
+                persistStateLocked(merged)
+                merged
+            } else {
+                base
+            }
+        }
         return runCatching {
-            val todayIso = LocalDate.now().toString()
             val (decoded, needsMigration) = decodeState(JSONObject(raw), fallbackPrefs, todayIso)
-            val reconciled = reconcileDerivedFields(decoded, todayIso)
-            if (needsMigration) {
+            val withPendingWater = if (pendingWater.isNotEmpty()) {
+                decoded.copy(
+                    hydration = decoded.hydration.copy(entries = pendingWater + decoded.hydration.entries),
+                )
+            } else {
+                decoded
+            }
+            val reconciled = reconcileDerivedFields(withPendingWater, todayIso)
+            if (needsMigration || pendingWater.isNotEmpty()) {
                 persistStateLocked(reconciled)
             }
             reconciled
         }.getOrElse {
-            ZyqonInitialData.createDefaultState(initialCatalog, initialFoodCatalog, fallbackPrefs)
+            val base = ZyqonInitialData.createDefaultState(initialCatalog, initialFoodCatalog, fallbackPrefs)
+            if (pendingWater.isNotEmpty()) {
+                base.copy(hydration = base.hydration.copy(entries = pendingWater + base.hydration.entries))
+            } else {
+                base
+            }
         }
+    }
+
+    private fun drainPendingWidgetWaterLocked(): List<WaterLogEntry> {
+        val rawPending = preferences.getString(KEY_PENDING_WIDGET_WATER_JSON, null) ?: return emptyList()
+        preferences.edit().remove(KEY_PENDING_WIDGET_WATER_JSON).apply()
+        return runCatching {
+            val arr = JSONArray(rawPending)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").ifBlank { "water_${UUID.randomUUID()}" }
+                    val dateIso = o.optString("dateIso", LocalDate.now().toString())
+                    val amountMl = o.optInt("amountMl", 0).coerceIn(0, 5000)
+                    if (amountMl <= 0) continue
+                    val timeLabel = o.optString("timeLabel", "Today")
+                    add(WaterLogEntry(id = id, dateIso = dateIso, amountMl = amountMl, timeLabel = timeLabel))
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun persistStateLocked(state: ZyqonAppState) {
         val json = runCatching { encodeState(state).toString() }.getOrNull() ?: return
+        val widgetJson = runCatching { encodeWidgetSnapshot(buildWidgetSnapshot(state)).toString() }.getOrNull()
         preferences.edit()
             .putString(KEY_APP_STATE_JSON, json)
+            .apply {
+                if (widgetJson != null) {
+                    putString(KEY_WIDGET_SNAPSHOT_JSON, widgetJson)
+                }
+            }
             .putBoolean("dark_mode", state.preferences.darkMode)
             .putBoolean("pref_rest_timer_sound", state.preferences.restTimerSound)
             .putBoolean("pref_health_sync", state.preferences.healthSync)
@@ -1750,14 +2511,28 @@ class ZyqonAppStore(
                 put("healthConnectReadEnabled", state.preferences.healthConnectReadEnabled)
                 put("healthConnectWriteEnabled", state.preferences.healthConnectWriteEnabled)
                 state.preferences.lastHealthConnectSyncLabel?.let { put("lastHealthConnectSyncLabel", it) }
+                state.preferences.lastCalorieCheckInDateIso?.let { put("lastCalorieCheckInDateIso", it) }
+                if (state.preferences.dismissedGoalNudges.isNotEmpty()) {
+                    put(
+                        "dismissedGoalNudges",
+                        JSONObject().apply {
+                            state.preferences.dismissedGoalNudges.forEach { (id, dateIso) ->
+                                put(id, dateIso)
+                            }
+                        },
+                    )
+                }
+                state.preferences.lastNudgeDismissedDateIso?.let { put("lastNudgeDismissedDateIso", it) }
                 put("workoutReminders", state.preferences.workoutReminders)
                 put("weeklySummaryNotifications", state.preferences.weeklySummaryNotifications)
                 put("reminderHour", state.preferences.reminderHour)
                 put("reminderMinute", state.preferences.reminderMinute)
+                put("mealReminders", state.preferences.mealReminders)
                 put("hydrationReminders", state.preferences.hydrationReminders)
                 put("hydrationIntervalHours", state.preferences.hydrationIntervalHours)
                 put("weeklyGoal", state.preferences.weeklyGoal)
                 put("hasCompletedOnboarding", state.preferences.hasCompletedOnboarding)
+                put("hasSeenPermissionsPrompt", state.preferences.hasSeenPermissionsPrompt)
                 put("trainingFocus", state.preferences.trainingFocus.name)
                 put("trainingPhase", state.preferences.trainingPhase.name)
                 put("athleteGender", state.preferences.athleteGender.name)
@@ -1766,7 +2541,9 @@ class ZyqonAppStore(
                 put("gymAccessMode", state.preferences.gymAccessMode.name)
                 put("ownedEquipment", JSONArray(state.preferences.ownedEquipment.toList().sorted()))
                 put("selectedMartialArts", JSONArray(state.preferences.selectedMartialArts.map { it.name }.sorted()))
+                put("priorityMuscles", JSONArray(state.preferences.priorityMuscles.map { it.name }.sorted()))
                 put("goalPace", state.preferences.goalPace.name)
+                put("trainingDayFueling", state.preferences.trainingDayFueling)
             })
             put("bookmarkedExercises", JSONArray(state.exerciseLibrary.filter { it.bookmarked }.map { it.id }))
             put("customExercises", JSONArray().apply {
@@ -1801,8 +2578,52 @@ class ZyqonAppStore(
                             put("weightKg", pb.weightKg)
                             put("reps", pb.reps)
                             put("dateLabel", pb.dateLabel)
+                            put("trackingMode", pb.trackingMode.name)
                         },
                     )
+                }
+            })
+            put("lastExerciseSessions", JSONObject().apply {
+                state.lastExerciseSessions.forEach { (id, s) ->
+                    put(
+                        id,
+                        JSONObject().apply {
+                            put("weightKg", s.weightKg)
+                            put("repsOrSeconds", s.repsOrSeconds)
+                            put("setsCompleted", s.setsCompleted)
+                            put("targetSets", s.targetSets)
+                            put("targetReps", s.targetReps)
+                            put("dateIso", s.dateIso)
+                            put("allSetsMetTarget", s.allSetsMetTarget)
+                        },
+                    )
+                }
+            })
+            put("exerciseNotes", JSONObject().apply {
+                state.exerciseNotes.forEach { (id, note) ->
+                    val clean = note.trim().take(200)
+                    if (clean.isNotBlank()) put(id, clean)
+                }
+            })
+            put("exerciseHistory", JSONObject().apply {
+                state.exerciseHistory.forEach { (id, list) ->
+                    if (list.isNotEmpty()) {
+                        put(
+                            id,
+                            JSONArray().apply {
+                                list.takeLast(24).forEach { p ->
+                                    put(
+                                        JSONObject().apply {
+                                            put("dateIso", p.dateIso)
+                                            put("weightKg", p.weightKg)
+                                            put("repsOrSeconds", p.repsOrSeconds)
+                                            put("trackingMode", p.trackingMode.name)
+                                        },
+                                    )
+                                }
+                            },
+                        )
+                    }
                 }
             })
             put("routines", JSONArray().apply {
@@ -1933,6 +2754,29 @@ class ZyqonAppStore(
                     })
                 }
             })
+            put("savedMeals", JSONArray().apply {
+                state.food.savedMeals.forEach { combo ->
+                    put(JSONObject().apply {
+                        put("id", combo.id)
+                        put("name", combo.name)
+                        put("defaultMealType", combo.defaultMealType.name)
+                        put("items", JSONArray().apply {
+                            combo.items.forEach { item ->
+                                put(JSONObject().apply {
+                                    put("name", item.name)
+                                    put("servings", item.servings)
+                                    put("servingLabel", item.servingLabel)
+                                    item.gramsLogged?.let { put("gramsLogged", it) }
+                                    put("calories", item.calories)
+                                    put("proteinG", item.proteinG)
+                                    put("carbsG", item.carbsG)
+                                    put("fatG", item.fatG)
+                                })
+                            }
+                        })
+                    })
+                }
+            })
             put("waterEntries", JSONArray().apply {
                 prunedWaterEntries.forEach { w ->
                     put(JSONObject().apply {
@@ -1950,6 +2794,20 @@ class ZyqonAppStore(
                         put("dateIso", w.dateIso)
                         put("weightKg", w.weightKg)
                     })
+                }
+            })
+            put("bodyMeasurements", JSONArray().apply {
+                state.bodyMeasurements.takeLast(365).forEach { m ->
+                    if (m.hasAnyValue) {
+                        put(JSONObject().apply {
+                            put("dateIso", m.dateIso)
+                            m.waistCm?.let { put("waistCm", it) }
+                            m.chestCm?.let { put("chestCm", it) }
+                            m.armsCm?.let { put("armsCm", it) }
+                            m.thighsCm?.let { put("thighsCm", it) }
+                            m.hipsCm?.let { put("hipsCm", it) }
+                        })
+                    }
                 }
             })
             put("meditation", JSONObject().apply {
@@ -2004,19 +2862,23 @@ class ZyqonAppStore(
         libraryById: Map<String, ExerciseDefinition>,
     ): List<WeeklySplitDay> = buildList {
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            val refreshedExercises = decodePlannedList(o.getJSONArray("exercises")).map { p ->
-                p.copy(iconKey = libraryById[p.exerciseId]?.iconKey ?: p.iconKey)
-            }
+            val o = arr.optJSONObject(i) ?: continue
+            val key = o.optString("key", "").takeIf { it.isNotBlank() } ?: continue
+            val exercisesArr = o.optJSONArray("exercises") ?: JSONArray()
+            val refreshedExercises = normalizeSupersetGroups(
+                decodePlannedList(exercisesArr).map { p ->
+                    p.copy(iconKey = libraryById[p.exerciseId]?.iconKey ?: p.iconKey)
+                },
+            )
             add(
                 WeeklySplitDay(
-                    key = o.getString("key"),
-                    shortLabel = o.getString("shortLabel"),
-                    fullName = o.getString("fullName"),
-                    focusLabel = o.getString("focusLabel"),
-                    title = o.getString("title"),
+                    key = key,
+                    shortLabel = o.optString("shortLabel", key.take(3)),
+                    fullName = o.optString("fullName", key),
+                    focusLabel = o.optString("focusLabel", ""),
+                    title = o.optString("title", "Training Day"),
                     durationMinutes = o.optInt("durationMinutes", 30),
-                    ctaLabel = o.getString("ctaLabel"),
+                    ctaLabel = o.optString("ctaLabel", "Start"),
                     isRecoveryOrRest = o.optBoolean("isRecoveryOrRest", false),
                     exercises = refreshedExercises,
                 ),
@@ -2038,18 +2900,22 @@ class ZyqonAppStore(
                 put("workSeconds", p.workSeconds)
                 put("restSeconds", p.restSeconds)
                 put("iconKey", p.iconKey)
+                p.supersetGroupId?.takeIf { it.isNotBlank() }?.let { put("supersetGroupId", it) }
             })
         }
     }
 
     private fun decodePlannedList(arr: JSONArray): List<PlannedExercise> = buildList {
         for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
+            val o = arr.optJSONObject(i) ?: continue
+            val id = o.optString("id", "").ifBlank { "pe_${UUID.randomUUID()}" }
+            val exerciseId = o.optString("exerciseId", "").takeIf { it.isNotBlank() } ?: continue
+            val name = o.optString("name", "").takeIf { it.isNotBlank() } ?: continue
             add(
                 PlannedExercise(
-                    id = o.getString("id"),
-                    exerciseId = o.getString("exerciseId"),
-                    name = o.getString("name"),
+                    id = id,
+                    exerciseId = exerciseId,
+                    name = name,
                     trackingMode = ExerciseTrackingMode.entries.firstOrNull {
                         it.name == o.optString("trackingMode")
                     } ?: ExerciseTrackingMode.SetsReps,
@@ -2060,6 +2926,7 @@ class ZyqonAppStore(
                     workSeconds = o.optInt("workSeconds", 45),
                     restSeconds = o.optInt("restSeconds", 60),
                     iconKey = o.optString("iconKey", "fitness_center"),
+                    supersetGroupId = o.optString("supersetGroupId", "").takeIf { it.isNotBlank() },
                 ),
             )
         }
@@ -2075,7 +2942,7 @@ class ZyqonAppStore(
         fallbackPrefs: UserPreferencesState,
         todayIso: String,
     ): Pair<ZyqonAppState, Boolean> {
-        var needsMigration = false
+        var needsMigration = root.optString("currentDateIso") != todayIso
         val base = ZyqonInitialData.createDefaultState(initialCatalog, initialFoodCatalog, fallbackPrefs)
         val pObj = root.optJSONObject("preferences")
         val prefs = if (pObj != null) {
@@ -2099,19 +2966,33 @@ class ZyqonAppStore(
                 weekStartDay = WeekStartDay.entries.firstOrNull {
                     it.name == pObj.optString("weekStartDay")
                 } ?: WeekStartDay.Monday,
-                defaultRestSeconds = pObj.optInt("defaultRestSeconds", 60),
+                defaultRestSeconds = pObj.optInt("defaultRestSeconds", 60).coerceIn(0, 300),
                 healthSync = pObj.optBoolean("healthSync", fallbackPrefs.healthSync),
                 healthConnectReadEnabled = pObj.optBoolean("healthConnectReadEnabled", true),
                 healthConnectWriteEnabled = pObj.optBoolean("healthConnectWriteEnabled", true),
                 lastHealthConnectSyncLabel = pObj.optString("lastHealthConnectSyncLabel").takeIf { it.isNotBlank() },
+                lastCalorieCheckInDateIso = pObj.optString("lastCalorieCheckInDateIso").takeIf { it.isNotBlank() },
+                dismissedGoalNudges = pObj.optJSONObject("dismissedGoalNudges")?.let { mapObj ->
+                    buildMap {
+                        val keys = mapObj.keys()
+                        while (keys.hasNext()) {
+                            val k = keys.next()
+                            val v = mapObj.optString(k)
+                            if (k.isNotBlank() && v.isNotBlank()) put(k, v)
+                        }
+                    }
+                }.orEmpty(),
+                lastNudgeDismissedDateIso = pObj.optString("lastNudgeDismissedDateIso").takeIf { it.isNotBlank() },
                 workoutReminders = pObj.optBoolean("workoutReminders", true),
                 weeklySummaryNotifications = pObj.optBoolean("weeklySummaryNotifications", true),
                 reminderHour = pObj.optInt("reminderHour", 18).coerceIn(0, 23),
                 reminderMinute = pObj.optInt("reminderMinute", 0).coerceIn(0, 59),
-                hydrationReminders = pObj.optBoolean("hydrationReminders", false),
-                hydrationIntervalHours = pObj.optInt("hydrationIntervalHours", 2).coerceIn(1, 6),
-                weeklyGoal = pObj.optInt("weeklyGoal", fallbackPrefs.weeklyGoal),
+                mealReminders = pObj.optBoolean("mealReminders", true),
+                hydrationReminders = pObj.optBoolean("hydrationReminders", true),
+                hydrationIntervalHours = pObj.optInt("hydrationIntervalHours", 3).coerceIn(1, 6),
+                weeklyGoal = pObj.optInt("weeklyGoal", fallbackPrefs.weeklyGoal).coerceIn(1, 7),
                 hasCompletedOnboarding = pObj.optBoolean("hasCompletedOnboarding", fallbackPrefs.hasCompletedOnboarding),
+                hasSeenPermissionsPrompt = pObj.optBoolean("hasSeenPermissionsPrompt", false),
                 trainingFocus = TrainingFocus.entries.firstOrNull {
                     it.name == pObj.optString("trainingFocus")
                 } ?: fallbackPrefs.trainingFocus,
@@ -2134,9 +3015,13 @@ class ZyqonAppStore(
                 selectedMartialArts = decodeStringList(pObj.optJSONArray("selectedMartialArts")).mapNotNull { raw ->
                     MartialArtStyle.entries.firstOrNull { it.name == raw }
                 }.toSet(),
+                priorityMuscles = decodeStringList(pObj.optJSONArray("priorityMuscles")).mapNotNull { raw ->
+                    PriorityMuscleGroup.entries.firstOrNull { it.name == raw }
+                }.take(OnboardingLogic.MaxPriorityMuscles).toSet(),
                 goalPace = GoalPace.entries.firstOrNull {
                     it.name == pObj.optString("goalPace")
                 } ?: fallbackPrefs.goalPace,
+                trainingDayFueling = pObj.optBoolean("trainingDayFueling", false),
             )
         } else {
             fallbackPrefs
@@ -2219,8 +3104,76 @@ class ZyqonAppStore(
                             weightKg = o.optDouble("weightKg", 0.0),
                             reps = o.optInt("reps", 0),
                             dateLabel = o.optString("dateLabel", "—"),
+                            trackingMode = ExerciseTrackingMode.entries.firstOrNull {
+                                it.name == o.optString("trackingMode")
+                            } ?: base.exerciseById(key)?.defaultTrackingMode ?: ExerciseTrackingMode.SetsReps,
                         ),
                     )
+                }
+            }
+        }
+
+        val lastSessionsObj = root.optJSONObject("lastExerciseSessions")
+        val lastExerciseSessions = buildMap<String, ExerciseLastSession> {
+            if (lastSessionsObj != null) {
+                val keys = lastSessionsObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val o = lastSessionsObj.optJSONObject(key) ?: continue
+                    put(
+                        key,
+                        ExerciseLastSession(
+                            weightKg = o.optDouble("weightKg", 0.0),
+                            repsOrSeconds = o.optInt("repsOrSeconds", 0),
+                            setsCompleted = o.optInt("setsCompleted", 1),
+                            targetSets = o.optInt("targetSets", 1),
+                            targetReps = o.optInt("targetReps", 1),
+                            dateIso = o.optString("dateIso", ""),
+                            allSetsMetTarget = o.optBoolean("allSetsMetTarget", true),
+                        ),
+                    )
+                }
+            }
+        }
+
+        val notesObj = root.optJSONObject("exerciseNotes")
+        val exerciseNotes = buildMap<String, String> {
+            if (notesObj != null) {
+                val keys = notesObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val clean = notesObj.optString(key, "").trim().take(200)
+                    if (clean.isNotBlank()) put(key, clean)
+                }
+            }
+        }
+
+        val exHistObj = root.optJSONObject("exerciseHistory")
+        val exerciseHistory = buildMap<String, List<ExerciseSessionPoint>> {
+            if (exHistObj != null) {
+                val keys = exHistObj.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val arr = exHistObj.optJSONArray(key) ?: continue
+                    val list = buildList {
+                        for (i in 0 until arr.length()) {
+                            val o = arr.optJSONObject(i) ?: continue
+                            val dIso = o.optString("dateIso", "").takeIf { it.isNotBlank() } ?: continue
+                            val reps = o.optInt("repsOrSeconds", 0)
+                            if (reps <= 0) continue
+                            add(
+                                ExerciseSessionPoint(
+                                    dateIso = dIso,
+                                    weightKg = o.optDouble("weightKg", 0.0).coerceAtLeast(0.0),
+                                    repsOrSeconds = reps,
+                                    trackingMode = ExerciseTrackingMode.entries.firstOrNull {
+                                        it.name == o.optString("trackingMode")
+                                    } ?: ExerciseTrackingMode.SetsReps,
+                                ),
+                            )
+                        }
+                    }.sortedBy { it.dateIso }.takeLast(24)
+                    if (list.isNotEmpty()) put(key, list)
                 }
             }
         }
@@ -2229,14 +3182,19 @@ class ZyqonAppStore(
         val routines = if (routinesArr != null) {
             buildList {
                 for (i in 0 until routinesArr.length()) {
-                    val o = routinesArr.getJSONObject(i)
-                    val refreshedExercises = decodePlannedList(o.getJSONArray("exercises")).map { p ->
-                        p.copy(iconKey = libraryById[p.exerciseId]?.iconKey ?: p.iconKey)
-                    }
+                    val o = routinesArr.optJSONObject(i) ?: continue
+                    val id = o.optString("id", "").takeIf { it.isNotBlank() } ?: continue
+                    val title = o.optString("title", "").takeIf { it.isNotBlank() } ?: continue
+                    val exArr = o.optJSONArray("exercises") ?: JSONArray()
+                    val refreshedExercises = normalizeSupersetGroups(
+                        decodePlannedList(exArr).map { p ->
+                            p.copy(iconKey = libraryById[p.exerciseId]?.iconKey ?: p.iconKey)
+                        },
+                    )
                     add(
                         WorkoutRoutine(
-                            id = o.getString("id"),
-                            title = o.getString("title"),
+                            id = id,
+                            title = title,
                             level = o.optString("level", "Custom Routine"),
                             category = WorkoutCategory.entries.firstOrNull {
                                 it.name == o.optString("category")
@@ -2471,7 +3429,7 @@ class ZyqonAppStore(
                                 it.name == o.optString("mealType")
                             } ?: MealType.Breakfast,
                             name = o.getString("name"),
-                            servings = o.optDouble("servings", 1.0),
+                            servings = o.optDouble("servings", 1.0).coerceAtLeast(0.005),
                             servingLabel = o.optString("servingLabel", "1 serving"),
                             gramsLogged = if (o.has("gramsLogged")) o.optInt("gramsLogged") else null,
                             calories = o.optInt("calories", 150).coerceAtLeast(0),
@@ -2502,7 +3460,7 @@ class ZyqonAppStore(
                         WaterLogEntry(
                             id = o.getString("id"),
                             dateIso = entryDate,
-                            amountMl = o.optInt("amountMl", 250),
+                            amountMl = o.optInt("amountMl", 250).coerceIn(1, 5000),
                             timeLabel = o.optString("timeLabel", "Today"),
                         ),
                     )
@@ -2518,16 +3476,41 @@ class ZyqonAppStore(
         val decodedWeightHistory = if (wArr != null) {
             buildList {
                 for (i in 0 until wArr.length()) {
-                    val o = wArr.getJSONObject(i)
+                    val o = wArr.optJSONObject(i) ?: continue
                     val dIso = o.optString("dateIso").takeIf { it.isNotBlank() } ?: continue
+                    val weightKg = o.optDouble("weightKg", Double.NaN)
+                    if (weightKg.isNaN() || weightKg <= 0.0) continue
                     add(
                         WeightLogEntry(
                             dateIso = dIso,
-                            weightKg = o.optDouble("weightKg", base.bodyWeightKg),
+                            weightKg = weightKg,
                         ),
                     )
                 }
             }.sortedBy { it.dateIso }
+        } else {
+            emptyList()
+        }
+
+        val bmArr = root.optJSONArray("bodyMeasurements")
+        val decodedBodyMeasurements = if (bmArr != null) {
+            buildList {
+                for (i in 0 until bmArr.length()) {
+                    val o = bmArr.optJSONObject(i) ?: continue
+                    val dIso = o.optString("dateIso", "").takeIf { it.isNotBlank() } ?: continue
+                    fun optPosDouble(key: String): Double? =
+                        if (o.has(key)) o.optDouble(key).takeIf { !it.isNaN() && it > 0.0 }?.coerceIn(20.0, 220.0) else null
+                    val entry = BodyMeasurementEntry(
+                        dateIso = dIso,
+                        waistCm = optPosDouble("waistCm"),
+                        chestCm = optPosDouble("chestCm"),
+                        armsCm = optPosDouble("armsCm"),
+                        thighsCm = optPosDouble("thighsCm"),
+                        hipsCm = optPosDouble("hipsCm"),
+                    )
+                    if (entry.hasAnyValue) add(entry)
+                }
+            }.sortedBy { it.dateIso }.takeLast(365)
         } else {
             emptyList()
         }
@@ -2584,18 +3567,66 @@ class ZyqonAppStore(
             CardioFitnessSnapshot()
         }
 
+        val savedMealsArr = root.optJSONArray("savedMeals")
+        val decodedSavedMeals = if (savedMealsArr != null) {
+            buildList {
+                for (i in 0 until savedMealsArr.length()) {
+                    val o = savedMealsArr.optJSONObject(i) ?: continue
+                    val name = o.optString("name", "").trim().take(60)
+                    if (name.isBlank()) continue
+                    val id = o.optString("id", "").ifBlank { "meal_${UUID.randomUUID()}" }
+                    val mealType = MealType.entries.firstOrNull {
+                        it.name == o.optString("defaultMealType")
+                    } ?: MealType.Breakfast
+                    val itemsArr = o.optJSONArray("items") ?: continue
+                    val items = buildList {
+                        for (j in 0 until itemsArr.length()) {
+                            val io = itemsArr.optJSONObject(j) ?: continue
+                            val itemName = io.optString("name", "").trim()
+                            if (itemName.isBlank()) continue
+                            add(
+                                SavedMealItem(
+                                    name = itemName,
+                                    servings = io.optDouble("servings", 1.0).coerceAtLeast(0.05),
+                                    servingLabel = io.optString("servingLabel", "serving"),
+                                    gramsLogged = if (io.has("gramsLogged")) io.optInt("gramsLogged") else null,
+                                    calories = io.optInt("calories", 0).coerceAtLeast(0),
+                                    proteinG = io.optInt("proteinG", 0).coerceAtLeast(0),
+                                    carbsG = io.optInt("carbsG", 0).coerceAtLeast(0),
+                                    fatG = io.optInt("fatG", 0).coerceAtLeast(0),
+                                ),
+                            )
+                        }
+                    }
+                    if (items.isNotEmpty()) {
+                        add(
+                            SavedMealCombo(
+                                id = id,
+                                name = name,
+                                defaultMealType = mealType,
+                                items = items,
+                            ),
+                        )
+                    }
+                }
+            }
+        } else {
+            emptyList()
+        }
+
         val fgObj = root.optJSONObject("foodGoals")
         val decodedFood = base.food.copy(
-            calorieGoal = fgObj?.optInt("calorieGoal", base.food.calorieGoal) ?: base.food.calorieGoal,
-            proteinGoalG = fgObj?.optInt("proteinGoalG", base.food.proteinGoalG) ?: base.food.proteinGoalG,
-            carbsGoalG = fgObj?.optInt("carbsGoalG", base.food.carbsGoalG) ?: base.food.carbsGoalG,
-            fatGoalG = fgObj?.optInt("fatGoalG", base.food.fatGoalG) ?: base.food.fatGoalG,
+            calorieGoal = (fgObj?.optInt("calorieGoal", base.food.calorieGoal) ?: base.food.calorieGoal).coerceIn(800, 8000),
+            proteinGoalG = (fgObj?.optInt("proteinGoalG", base.food.proteinGoalG) ?: base.food.proteinGoalG).coerceIn(20, 400),
+            carbsGoalG = (fgObj?.optInt("carbsGoalG", base.food.carbsGoalG) ?: base.food.carbsGoalG).coerceIn(0, 800),
+            fatGoalG = (fgObj?.optInt("fatGoalG", base.food.fatGoalG) ?: base.food.fatGoalG).coerceIn(10, 300),
             entries = foodEntries,
             catalog = customFoods + base.food.catalog,
+            savedMeals = decodedSavedMeals,
             currentDateIso = todayIso,
         )
         val decodedHydration = base.hydration.copy(
-            goalMl = root.optInt("hydrationGoalMl", base.hydration.goalMl),
+            goalMl = root.optInt("hydrationGoalMl", base.hydration.goalMl).coerceIn(500, 10000),
             entries = waterEntries,
             currentDateIso = todayIso,
         )
@@ -2603,10 +3634,13 @@ class ZyqonAppStore(
         val state = base.copy(
             currentDateIso = todayIso,
             userName = root.optString("userName", base.userName).ifBlank { base.userName },
-            totalLifetimeWorkouts = root.optInt("totalLifetimeWorkouts", base.totalLifetimeWorkouts),
+            totalLifetimeWorkouts = root.optInt("totalLifetimeWorkouts", base.totalLifetimeWorkouts).coerceAtLeast(history.size),
             streakDays = root.optInt("streakDays", base.streakDays),
             lastWorkoutDateIso = root.optString("lastWorkoutDateIso").takeIf { it.isNotBlank() },
-            bodyWeightKg = root.optDouble("bodyWeightKg", base.bodyWeightKg),
+            bodyWeightKg = root.optDouble("bodyWeightKg", base.bodyWeightKg)
+                .takeIf { !it.isNaN() }
+                ?.coerceIn(30.0, 250.0)
+                ?: base.bodyWeightKg,
             heightCm = root.optInt("heightCm", base.heightCm).coerceIn(120, 230),
             ageYears = computeAgeFromBirthday(
                 birthdayIso = root.optString("birthdayIso").takeIf { it.isNotBlank() },
@@ -2623,6 +3657,9 @@ class ZyqonAppStore(
             routines = routines,
             exerciseLibrary = library,
             exercisePbs = exercisePbs,
+            lastExerciseSessions = lastExerciseSessions,
+            exerciseNotes = exerciseNotes,
+            exerciseHistory = exerciseHistory,
             weeklySplit = weeklySplit,
             weeklyPresets = weeklyPresets,
             activeWeeklyPresetId = activeWeeklyPresetId,
@@ -2633,6 +3670,7 @@ class ZyqonAppStore(
             hydration = decodedHydration,
             steps = decodedSteps,
             weightHistory = decodedWeightHistory,
+            bodyMeasurements = decodedBodyMeasurements,
             meditation = meditation,
             cardioFitness = cardioFitness,
             preferences = prefs,
@@ -2643,8 +3681,32 @@ class ZyqonAppStore(
     companion object {
         const val KEY_APP_STATE_JSON = "zyqon_app_state_v2"
         private const val KEY_ACTIVE_WORKOUT_DRAFT_JSON = "zyqon_active_workout_draft_v1"
+        private const val KEY_PENDING_WIDGET_WATER_JSON = "zyqon_pending_widget_water_v1"
         private const val MAX_DRAFT_AGE_MS = 24L * 60L * 60L * 1000L
         private val storeLock = Any()
+
+        @Volatile
+        private var activeStoreRef: WeakReference<ZyqonAppStore>? = null
+
+        internal fun sanitizeRestoredState(
+            reconciled: ZyqonAppState,
+            todayIso: String,
+        ): ZyqonAppState = reconciled.copy(
+            routines = reconciled.routines.map { r ->
+                r.copy(exercises = normalizeSupersetGroups(r.exercises))
+            },
+            weeklySplit = reconciled.weeklySplit.map { d ->
+                d.copy(exercises = normalizeSupersetGroups(d.exercises))
+            },
+            steps = reconciled.steps.copy(
+                lastRawSensorSteps = null,
+                currentDateIso = todayIso,
+            ),
+            preferences = reconciled.preferences.copy(
+                hasCompletedOnboarding = true,
+                lastHealthConnectSyncLabel = null,
+            ),
+        )
 
         internal fun applyRawStepsToState(
             current: StepsState,
@@ -2652,8 +3714,10 @@ class ZyqonAppStore(
             nowDateIso: String,
         ): StepsState {
             val prevRaw = current.lastRawSensorSteps
+            val sameDay = current.lastSensorDateIso == null || current.lastSensorDateIso == nowDateIso
             val delta = when {
                 prevRaw == null -> 0
+                !sameDay -> 0 // Re-baseline on date change so overnight/multi-day steps aren't dumped onto today
                 rawSinceBoot < prevRaw -> rawSinceBoot // Device rebooted mid-day
                 else -> (rawSinceBoot - prevRaw).coerceIn(0, 100_000)
             }
@@ -2727,6 +3791,11 @@ class ZyqonAppStore(
         fun applyBackgroundSensorSteps(preferences: SharedPreferences, rawSinceBoot: Int) {
             if (rawSinceBoot < 0) return
             val nowDateIso = LocalDate.now().toString()
+            val liveStore = activeStoreRef?.get()?.takeIf { it.usesPreferences(preferences) }
+            if (liveStore != null) {
+                liveStore.recordRawSensorSteps(rawSinceBoot, nowDateIso)
+                return
+            }
             synchronized(storeLock) {
                 val rawJson = preferences.getString(KEY_APP_STATE_JSON, null) ?: return
                 runCatching {
@@ -2734,8 +3803,71 @@ class ZyqonAppStore(
                     val currentSteps = decodeStepsState(root.optJSONObject("steps"), nowDateIso)
                     val nextSteps = applyRawStepsToState(currentSteps, rawSinceBoot, nowDateIso)
                     root.put("steps", encodeStepsState(nextSteps))
-                    preferences.edit().putString(KEY_APP_STATE_JSON, root.toString()).apply()
+                    val editor = preferences.edit().putString(KEY_APP_STATE_JSON, root.toString())
+                    val existingWidget = decodeWidgetSnapshot(preferences.getString(KEY_WIDGET_SNAPSHOT_JSON, null))
+                    val refreshed = refreshSnapshotForTodayFromRawJson(rawJson, existingWidget, nowDateIso)
+                        .copy(stepsToday = nextSteps.todaySteps)
+                    editor.putString(KEY_WIDGET_SNAPSHOT_JSON, encodeWidgetSnapshot(refreshed).toString())
+                    editor.apply()
                 }
+            }
+        }
+
+        fun quickAddWaterFromWidget(
+            preferences: SharedPreferences,
+            amountMl: Int,
+            nowDateIso: String = LocalDate.now().toString(),
+        ): ZyqonWidgetSnapshot {
+            val cleanAmount = amountMl.coerceIn(25, 3000)
+            val liveStore = activeStoreRef?.get()?.takeIf { it.usesPreferences(preferences) }
+            if (liveStore != null) {
+                liveStore.refreshCurrentDate()
+                liveStore.addWater(cleanAmount, nowDateIso)
+                val today = runCatching { LocalDate.parse(nowDateIso) }.getOrElse { LocalDate.now() }
+                return buildWidgetSnapshot(liveStore.state.value, today)
+            }
+            val timeLabel = SimpleDateFormat("h:mm a", Locale.US).format(Date())
+            val entryObj = JSONObject().apply {
+                put("id", "water_${UUID.randomUUID()}")
+                put("dateIso", nowDateIso)
+                put("amountMl", cleanAmount)
+                put("timeLabel", timeLabel)
+            }
+            synchronized(storeLock) {
+                val editor = preferences.edit()
+                val rawJson = preferences.getString(KEY_APP_STATE_JSON, null)
+                if (rawJson != null) {
+                    runCatching {
+                        val root = JSONObject(rawJson)
+                        val existingWater = root.optJSONArray("waterEntries") ?: JSONArray()
+                        val nextWater = JSONArray().apply {
+                            put(entryObj)
+                            for (i in 0 until existingWater.length()) {
+                                put(existingWater.get(i))
+                            }
+                        }
+                        root.put("waterEntries", nextWater)
+                        editor.putString(KEY_APP_STATE_JSON, root.toString())
+                    }
+                } else {
+                    val existingPending = runCatching {
+                        JSONArray(preferences.getString(KEY_PENDING_WIDGET_WATER_JSON, "[]") ?: "[]")
+                    }.getOrElse { JSONArray() }
+                    val nextPending = JSONArray().apply {
+                        put(entryObj)
+                        for (i in 0 until existingPending.length()) {
+                            put(existingPending.get(i))
+                        }
+                    }
+                    editor.putString(KEY_PENDING_WIDGET_WATER_JSON, nextPending.toString())
+                }
+                val existingWidget = decodeWidgetSnapshot(preferences.getString(KEY_WIDGET_SNAPSHOT_JSON, null))
+                val updatedWidget = refreshSnapshotForTodayFromRawJson(rawJson, existingWidget, nowDateIso).let { base ->
+                    base.copy(waterMl = (base.waterMl + cleanAmount).coerceAtLeast(0))
+                }
+                editor.putString(KEY_WIDGET_SNAPSHOT_JSON, encodeWidgetSnapshot(updatedWidget).toString())
+                editor.apply()
+                return updatedWidget
             }
         }
     }

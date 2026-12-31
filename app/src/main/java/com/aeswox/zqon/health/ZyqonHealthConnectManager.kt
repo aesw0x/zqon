@@ -29,6 +29,7 @@ import com.aeswox.zqon.data.MealType
 import com.aeswox.zqon.data.SleepLogEntry
 import com.aeswox.zqon.data.WeightLogEntry
 import com.aeswox.zqon.data.formatClock12h
+import com.aeswox.zqon.ui.workouts.WorkoutCategory
 import java.time.Duration
 import java.time.LocalDate
 import java.time.LocalTime
@@ -303,6 +304,12 @@ class ZyqonHealthConnectManager(private val context: Context) {
         val durationMin = summary.durationMinutes.coerceIn(1, 360).toLong()
         val startZoned = endZoned.minusMinutes(durationMin)
 
+        val hcExerciseType = when (summary.category) {
+            WorkoutCategory.HIIT -> ExerciseSessionRecord.EXERCISE_TYPE_HIGH_INTENSITY_INTERVAL_TRAINING
+            WorkoutCategory.Mobility -> ExerciseSessionRecord.EXERCISE_TYPE_STRETCHING
+            WorkoutCategory.Core -> ExerciseSessionRecord.EXERCISE_TYPE_CALISTHENICS
+            WorkoutCategory.Strength, WorkoutCategory.All -> ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING
+        }
         val recordsToWrite = buildList {
             if (HealthPermission.getWritePermission(ExerciseSessionRecord::class) in granted) {
                 add(
@@ -312,7 +319,7 @@ class ZyqonHealthConnectManager(private val context: Context) {
                         startZoneOffset = startZoned.offset,
                         endTime = endZoned.toInstant(),
                         endZoneOffset = endZoned.offset,
-                        exerciseType = ExerciseSessionRecord.EXERCISE_TYPE_STRENGTH_TRAINING,
+                        exerciseType = hcExerciseType,
                         title = summary.title,
                     ),
                 )
@@ -364,7 +371,7 @@ class ZyqonHealthConnectManager(private val context: Context) {
         }
 
         val record = NutritionRecord(
-            metadata = Metadata.manualEntry(),
+            metadata = Metadata.manualEntry(clientRecordId = entry.id),
             startTime = startZoned.toInstant(),
             startZoneOffset = startZoned.offset,
             endTime = endZoned.toInstant(),
@@ -377,6 +384,19 @@ class ZyqonHealthConnectManager(private val context: Context) {
             totalFat = Mass.grams(entry.fatG.toDouble()),
         )
         runCatching { client.insertRecords(listOf(record)) }
+    }
+
+    suspend fun deleteFoodByClientId(entryId: String) {
+        val client = clientOrNull() ?: return
+        val granted = getGrantedPermissions()
+        if (HealthPermission.getWritePermission(NutritionRecord::class) !in granted) return
+        runCatching {
+            client.deleteRecords(
+                recordType = NutritionRecord::class,
+                recordIdsList = emptyList(),
+                clientRecordIdsList = listOf(entryId),
+            )
+        }
     }
 
     suspend fun writeHydration(amountMl: Int) {

@@ -643,6 +643,9 @@ object ZyqonMuscleCatalog {
             "Back" -> allLower.any { it in setOf("back", "lats", "middle back", "lower back", "upper back", "traps", "neck") }
             "Shoulders" -> allLower.any { "shoulder" in it || "delt" in it }
             "Arms" -> allLower.any { it in setOf("biceps", "triceps", "forearms", "arms") }
+            "Shoulders & Arms" -> allLower.any {
+                "shoulder" in it || "delt" in it || it in setOf("biceps", "triceps", "forearms", "arms")
+            }
             "Core" -> allLower.any { it in setOf("abdominals", "core", "abs", "obliques") }
             "Legs & Glutes" -> allLower.any {
                 it in setOf("quadriceps", "quads", "hamstrings", "glutes", "calves", "abductors", "adductors", "hips", "hip flexors")
@@ -1366,4 +1369,41 @@ object ZyqonMuscleCatalog {
         }
         return if (mapped.isNotEmpty()) mapped.toList() else listOf("Core")
     }
+}
+
+@Immutable
+data class BodyMapFocusZoom(
+    val scale: Float = 1f,
+    val centerNormY: Float = 0.5f,
+) {
+    val isZoomable: Boolean get() = scale > 1.05f
+}
+
+fun computeBodyMapFocusZoom(
+    geometry: ZyqonBodyGeometry?,
+    pose: AthletePose,
+    activations: Map<Int, Float>,
+): BodyMapFocusZoom {
+    if (geometry == null || activations.isEmpty()) return BodyMapFocusZoom()
+    val poseBounds = if (pose == AthletePose.Front) geometry.frontBounds else geometry.backBounds
+    if (poseBounds.height() <= 0f) return BodyMapFocusZoom()
+    val isBack = pose == AthletePose.Back
+    val posePaths = geometry.paths.filter { it.isBackHalf == isBack }
+    val primaryPaths = posePaths.filter { (activations[it.muscleId] ?: 0f) >= 0.45f }
+    val activePaths = primaryPaths.ifEmpty {
+        posePaths.filter { (activations[it.muscleId] ?: 0f) > 0.05f }
+    }
+    if (activePaths.isEmpty()) return BodyMapFocusZoom()
+
+    val minY = activePaths.minOf { it.bounds.top }
+    val maxY = activePaths.maxOf { it.bounds.bottom }
+    val normTop = ((minY - poseBounds.top) / poseBounds.height()).coerceIn(0f, 1f)
+    val normBottom = ((maxY - poseBounds.top) / poseBounds.height()).coerceIn(0f, 1f)
+    val span = (normBottom - normTop).coerceAtLeast(0.08f)
+    if (span >= 0.62f) return BodyMapFocusZoom(scale = 1f, centerNormY = 0.5f)
+    val centerNormY = ((normTop + normBottom) * 0.5f).coerceIn(0.12f, 0.88f)
+    return BodyMapFocusZoom(
+        scale = (0.36f / span).coerceIn(1.16f, 1.32f),
+        centerNormY = centerNormY,
+    )
 }

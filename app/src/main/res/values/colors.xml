@@ -1,0 +1,12 @@
+<resources>
+    <color name="widget_sheen_top">#66FFFFFF</color>
+    <color name="widget_sheen_mid">#14FFFFFF</color>
+    <color name="widget_sheen_bottom">#00FFFFFF</color>
+    <color name="widget_glass_stroke">#99FFFFFF</color>
+    <color name="widget_glass_outer_stroke">#1A000000</color>
+    <color name="widget_tile_stroke">#73FFFFFF</color>
+    <color name="widget_on_surface">@android:color/system_neutral1_900</color>
+    <color name="widget_on_surface_variant">@android:color/system_neutral2_700</color>
+    <color name="widget_primary">#141213</color>
+    <color name="widget_on_primary">#FCF8F9</color>
+</resources>
