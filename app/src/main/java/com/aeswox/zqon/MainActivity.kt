@@ -1291,6 +1291,7 @@ private fun ZyqonLoadedApp(
                                 onMoveExercise = store::moveExerciseInWeeklyDay,
                                 onRemoveExercise = store::removeExerciseFromWeeklyDay,
                                 onUpdateDayDetails = store::updateWeeklyDayDetails,
+                                onClearDayExercises = store::clearWeeklyDayExercises,
                                 exerciseLookup = appState::exerciseById,
                                 defaultRestSeconds = appState.preferences.defaultRestSeconds,
                                 weightStepKg = appState.preferences.weightStepKg,

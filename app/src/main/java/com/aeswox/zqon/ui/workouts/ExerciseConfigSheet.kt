@@ -44,8 +44,10 @@ import com.aeswox.zqon.data.formatDurationCompact
 import com.aeswox.zqon.data.formatRestSeconds
 import com.aeswox.zqon.data.formatWeight
 import com.aeswox.zqon.ui.components.ZyqonFilterChip
+import com.aeswox.zqon.ui.components.ZyqonIcons
 import com.aeswox.zqon.ui.components.ZyqonInfoBadge
 import com.aeswox.zqon.ui.components.ZyqonPrimaryActionButton
+import com.aeswox.zqon.ui.components.ZyqonSecondaryPillButton
 import com.aeswox.zqon.ui.components.ZyqonSectionEyebrow
 import com.aeswox.zqon.ui.components.ZyqonSegmentedToggle
 import com.aeswox.zqon.ui.components.ZyqonStepperRow
@@ -68,6 +70,9 @@ fun ZyqonExerciseConfigSheetContent(
     confirmLabel: String,
     onConfirm: (PlannedExercise) -> Unit,
     modifier: Modifier = Modifier,
+    onRemove: (() -> Unit)? = null,
+    removeLabel: String = "Remove Exercise",
+    removeTestTag: String? = null,
     extraActions: (@Composable () -> Unit)? = null,
 ) {
     val resetKey = exercise.id to (initialPlanned?.id ?: "")
@@ -386,33 +391,44 @@ fun ZyqonExerciseConfigSheetContent(
             extraActions?.invoke()
         }
 
-        ZyqonPrimaryActionButton(
-            text = confirmLabel,
-            haptic = FrostedHapticType.Confirm,
-            onClick = {
-                val cleanWeightKg = ((weightKg * 10.0).roundToInt() / 10.0).coerceIn(0.0, 300.0)
-                onConfirm(
-                    PlannedExercise(
-                        id = initialPlanned?.id ?: "pe_${UUID.randomUUID()}",
-                        exerciseId = exercise.id,
-                        name = exercise.name,
-                        trackingMode = trackingMode,
-                        sets = sets,
-                        reps = reps,
-                        weightKg = cleanWeightKg,
-                        rounds = rounds,
-                        workSeconds = workSeconds,
-                        restSeconds = restSeconds,
-                        iconKey = exercise.iconKey,
-                        supersetGroupId = if (trackingMode == ExerciseTrackingMode.SetsReps) {
-                            initialPlanned?.supersetGroupId
-                        } else {
-                            null
-                        },
-                    ),
+        Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs)) {
+            ZyqonPrimaryActionButton(
+                text = confirmLabel,
+                haptic = FrostedHapticType.Confirm,
+                onClick = {
+                    val cleanWeightKg = ((weightKg * 10.0).roundToInt() / 10.0).coerceIn(0.0, 300.0)
+                    onConfirm(
+                        PlannedExercise(
+                            id = initialPlanned?.id ?: "pe_${UUID.randomUUID()}",
+                            exerciseId = exercise.id,
+                            name = exercise.name,
+                            trackingMode = trackingMode,
+                            sets = sets,
+                            reps = reps,
+                            weightKg = cleanWeightKg,
+                            rounds = rounds,
+                            workSeconds = workSeconds,
+                            restSeconds = restSeconds,
+                            iconKey = exercise.iconKey,
+                            supersetGroupId = if (trackingMode == ExerciseTrackingMode.SetsReps) {
+                                initialPlanned?.supersetGroupId
+                            } else {
+                                null
+                            },
+                        ),
+                    )
+                },
+                modifier = Modifier.testTag("add_exercise_confirm_button"),
+            )
+            if (onRemove != null) {
+                ZyqonSecondaryPillButton(
+                    text = removeLabel,
+                    leadingIcon = ZyqonIcons.Delete,
+                    destructive = true,
+                    onClick = onRemove,
+                    modifier = if (removeTestTag != null) Modifier.testTag(removeTestTag) else Modifier,
                 )
-            },
-            modifier = Modifier.testTag("add_exercise_confirm_button"),
-        )
+            }
+        }
     }
 }

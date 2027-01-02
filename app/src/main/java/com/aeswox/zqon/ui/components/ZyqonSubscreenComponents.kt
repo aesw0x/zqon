@@ -331,10 +331,25 @@ fun ZyqonSecondaryPillButton(
     leadingIcon: ImageVector? = null,
     trailingIcon: ImageVector? = null,
     enabled: Boolean = true,
-    haptic: FrostedHapticType = FrostedHapticType.Tap,
+    destructive: Boolean = false,
+    haptic: FrostedHapticType = if (destructive) FrostedHapticType.Reject else FrostedHapticType.Tap,
 ) {
     var focused by remember { mutableStateOf(false) }
-    val focusColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    val containerColor = if (destructive) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
+    }
+    val contentColor = if (destructive) {
+        MaterialTheme.colorScheme.error
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val focusColor = if (destructive) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.16f)
+    } else {
+        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f)
+    }
 
     Row(
         modifier = modifier
@@ -343,7 +358,7 @@ fun ZyqonSecondaryPillButton(
             .alpha(if (enabled) 1f else 0.45f)
             .clip(CircleShape)
             .onFocusChanged { focused = it.isFocused }
-            .background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f), CircleShape)
+            .background(containerColor, CircleShape)
             .drawBehind {
                 if (focused && enabled) {
                     drawRect(focusColor)
@@ -372,7 +387,7 @@ fun ZyqonSecondaryPillButton(
             Icon(
                 imageVector = leadingIcon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = contentColor,
                 modifier = Modifier.size(18.dp),
             )
             Spacer(modifier = Modifier.width(FrostedSpacing.xs))
@@ -380,7 +395,7 @@ fun ZyqonSecondaryPillButton(
         Text(
             text = text,
             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface,
+            color = contentColor,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -389,7 +404,7 @@ fun ZyqonSecondaryPillButton(
             Icon(
                 imageVector = trailingIcon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurface,
+                tint = contentColor,
                 modifier = Modifier.size(16.dp),
             )
         }

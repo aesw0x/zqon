@@ -87,6 +87,7 @@ import com.aeswox.zqon.ui.motion.ZyqonMotion
 
 private sealed interface PlannerSheet {
     data object EditDay : PlannerSheet
+    data object ConfirmClearDay : PlannerSheet
     data class EditExercise(val planned: PlannedExercise) : PlannerSheet
     data object Presets : PlannerSheet
     data class SavePreset(
@@ -110,6 +111,7 @@ fun WeeklyPlannerScreen(
     onRemoveExercise: (dayKey: String, plannedId: String) -> Unit,
     onStartDay: (WeeklySplitDay) -> Unit,
     onUpdateDayDetails: (dayKey: String, title: String, isRest: Boolean) -> Unit = { _, _, _ -> },
+    onClearDayExercises: (dayKey: String) -> Unit = {},
     modifier: Modifier = Modifier,
     exerciseLookup: (String) -> ExerciseDefinition? = { null },
     defaultRestSeconds: Int = 60,
@@ -421,6 +423,50 @@ fun WeeklyPlannerScreen(
                         checked = isRestDraft,
                         onCheckedChange = { isRestDraft = it },
                     )
+                    if (selectedDay.exercises.isNotEmpty()) {
+                        HorizontalDivider(
+                            thickness = 1.dp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
+                        )
+                        ZyqonSecondaryPillButton(
+                            text = if (selectedDay.exercises.size == 1) {
+                                "Remove All Exercises (1)"
+                            } else {
+                                "Remove All Exercises (${selectedDay.exercises.size})"
+                            },
+                            leadingIcon = ZyqonIcons.Delete,
+                            destructive = true,
+                            onClick = { pushSheet(PlannerSheet.ConfirmClearDay) },
+                            modifier = Modifier.testTag("planner_day_clear_all_button"),
+                        )
+                    }
+                }
+            }
+
+            PlannerSheet.ConfirmClearDay -> {
+                val exerciseCount = selectedDay.exercises.size
+                ZyqonSheetContainer(
+                    title = "Remove all exercises from ${selectedDay.fullName}?",
+                    subtitle = if (exerciseCount == 1) {
+                        "This removes 1 exercise and sets ${selectedDay.fullName} to rest."
+                    } else {
+                        "This removes all $exerciseCount exercises and sets ${selectedDay.fullName} to rest."
+                    },
+                ) {
+                    ZyqonSecondaryPillButton(
+                        text = "Cancel",
+                        onClick = ::popSheet,
+                    )
+                    ZyqonPrimaryActionButton(
+                        text = "Remove All Exercises",
+                        leadingIcon = ZyqonIcons.Delete,
+                        destructive = true,
+                        onClick = {
+                            onClearDayExercises(selectedDay.key)
+                            closeSheets()
+                        },
+                        modifier = Modifier.testTag("planner_day_clear_all_confirm"),
+                    )
                 }
             }
 
@@ -443,6 +489,20 @@ fun WeeklyPlannerScreen(
                 }
                 val currentIdx = selectedDay.exercises.indexOfFirst { it.id == planned.id }
                 val livePlanned = selectedDay.exercises.getOrNull(currentIdx) ?: planned
+                val canMoveUp = currentIdx > 0
+                val canMoveDown = currentIdx in 0 until selectedDay.exercises.lastIndex
+                val nextIsSetsReps = canMoveDown &&
+                    livePlanned.trackingMode == ExerciseTrackingMode.SetsReps &&
+                    selectedDay.exercises[currentIdx + 1].trackingMode == ExerciseTrackingMode.SetsReps
+                val linkedWithNext = nextIsSetsReps &&
+                    livePlanned.supersetGroupId != null &&
+                    livePlanned.supersetGroupId == selectedDay.exercises[currentIdx + 1].supersetGroupId
+                val canToggleSuperset = nextIsSetsReps && onToggleSupersetWithNext != null
+                val canUnlinkSuperset = currentIdx >= 0 &&
+                    supersetGroupIndicesAt(selectedDay.exercises, currentIdx).isNotEmpty() &&
+                    !linkedWithNext &&
+                    onUnlinkSuperset != null
+                val hasReorderOrSupersetActions = canMoveUp || canMoveDown || canToggleSuperset || canUnlinkSuperset
                 ZyqonExerciseConfigSheetContent(
                     exercise = def,
                     initialPlanned = livePlanned,
@@ -463,81 +523,71 @@ fun WeeklyPlannerScreen(
                         )
                         closeSheets()
                     },
-                    extraActions = {
-                        HorizontalDivider(
-                            thickness = 1.dp,
-                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
-                        )
-                        Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs)) {
-                            ZyqonSectionEyebrow(
-                                text = if (currentIdx >= 0) {
-                                    "Order (#${currentIdx + 1} of ${selectedDay.exercises.size})"
-                                } else {
-                                    "Exercise Actions"
-                                },
+                    onRemove = {
+                        onRemoveExercise(selectedDay.key, planned.id)
+                        closeSheets()
+                    },
+                    removeLabel = "Remove from ${selectedDay.fullName}",
+                    removeTestTag = "planner_sheet_remove",
+                    extraActions = if (hasReorderOrSupersetActions) {
+                        {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
-                                verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
-                            ) {
-                                if (currentIdx > 0) {
-                                    ZyqonCompactActionPill(
-                                        label = "Move Up",
-                                        icon = ZyqonIcons.ArrowUp,
-                                        onClick = {
-                                            onMoveExercise(selectedDay.key, currentIdx, currentIdx - 1)
-                                        },
-                                        modifier = Modifier.testTag("planner_sheet_move_up"),
-                                    )
-                                }
-                                if (currentIdx in 0 until selectedDay.exercises.lastIndex) {
-                                    ZyqonCompactActionPill(
-                                        label = "Move Down",
-                                        icon = ZyqonIcons.ArrowDown,
-                                        onClick = {
-                                            onMoveExercise(selectedDay.key, currentIdx, currentIdx + 1)
-                                        },
-                                        modifier = Modifier.testTag("planner_sheet_move_down"),
-                                    )
-                                }
-                                val nextIsSetsReps = currentIdx in 0 until selectedDay.exercises.lastIndex &&
-                                    livePlanned.trackingMode == ExerciseTrackingMode.SetsReps &&
-                                    selectedDay.exercises[currentIdx + 1].trackingMode == ExerciseTrackingMode.SetsReps
-                                val linkedWithNext = nextIsSetsReps &&
-                                    livePlanned.supersetGroupId != null &&
-                                    livePlanned.supersetGroupId == selectedDay.exercises[currentIdx + 1].supersetGroupId
-                                if (nextIsSetsReps && onToggleSupersetWithNext != null) {
-                                    ZyqonCompactActionPill(
-                                        label = if (linkedWithNext) "Unlink superset" else "Superset with next",
-                                        icon = ZyqonIcons.SwapHoriz,
-                                        onClick = { onToggleSupersetWithNext(selectedDay.key, currentIdx) },
-                                        modifier = Modifier.testTag("planner_sheet_toggle_superset"),
-                                    )
-                                }
-                                if (currentIdx >= 0 &&
-                                    supersetGroupIndicesAt(selectedDay.exercises, currentIdx).isNotEmpty() &&
-                                    !linkedWithNext &&
-                                    onUnlinkSuperset != null
-                                ) {
-                                    ZyqonCompactActionPill(
-                                        label = "Unlink superset",
-                                        icon = ZyqonIcons.Close,
-                                        onClick = { onUnlinkSuperset(selectedDay.key, currentIdx) },
-                                        modifier = Modifier.testTag("planner_sheet_unlink_superset"),
-                                    )
-                                }
-                                ZyqonCompactActionPill(
-                                    label = "Remove",
-                                    icon = ZyqonIcons.Delete,
-                                    haptic = FrostedHapticType.Reject,
-                                    onClick = {
-                                        onRemoveExercise(selectedDay.key, planned.id)
-                                        closeSheets()
+                            Column(verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs)) {
+                                ZyqonSectionEyebrow(
+                                    text = if (currentIdx >= 0) {
+                                        "Order (#${currentIdx + 1} of ${selectedDay.exercises.size})"
+                                    } else {
+                                        "Exercise Actions"
                                     },
-                                    modifier = Modifier.testTag("planner_sheet_remove"),
                                 )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                                    verticalArrangement = Arrangement.spacedBy(FrostedSpacing.xs),
+                                ) {
+                                    if (canMoveUp) {
+                                        ZyqonCompactActionPill(
+                                            label = "Move Up",
+                                            icon = ZyqonIcons.ArrowUp,
+                                            onClick = {
+                                                onMoveExercise(selectedDay.key, currentIdx, currentIdx - 1)
+                                            },
+                                            modifier = Modifier.testTag("planner_sheet_move_up"),
+                                        )
+                                    }
+                                    if (canMoveDown) {
+                                        ZyqonCompactActionPill(
+                                            label = "Move Down",
+                                            icon = ZyqonIcons.ArrowDown,
+                                            onClick = {
+                                                onMoveExercise(selectedDay.key, currentIdx, currentIdx + 1)
+                                            },
+                                            modifier = Modifier.testTag("planner_sheet_move_down"),
+                                        )
+                                    }
+                                    if (canToggleSuperset) {
+                                        ZyqonCompactActionPill(
+                                            label = if (linkedWithNext) "Unlink superset" else "Superset with next",
+                                            icon = ZyqonIcons.SwapHoriz,
+                                            onClick = { onToggleSupersetWithNext(selectedDay.key, currentIdx) },
+                                            modifier = Modifier.testTag("planner_sheet_toggle_superset"),
+                                        )
+                                    }
+                                    if (canUnlinkSuperset) {
+                                        ZyqonCompactActionPill(
+                                            label = "Unlink superset",
+                                            icon = ZyqonIcons.Close,
+                                            onClick = { onUnlinkSuperset(selectedDay.key, currentIdx) },
+                                            modifier = Modifier.testTag("planner_sheet_unlink_superset"),
+                                        )
+                                    }
+                                }
                             }
                         }
+                    } else {
+                        null
                     },
                 )
             }

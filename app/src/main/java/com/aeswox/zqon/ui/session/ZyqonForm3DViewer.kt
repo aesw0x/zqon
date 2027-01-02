@@ -5,6 +5,7 @@ import android.content.Context
 import android.view.Choreographer
 import android.view.MotionEvent
 import android.view.TextureView
+import android.view.ViewConfiguration
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
@@ -53,6 +54,7 @@ import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.GZIPInputStream
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.pow
 import kotlin.math.sin
@@ -60,7 +62,10 @@ import kotlin.math.sqrt
 
 private const val ASSET_PREFIX = "formview/"
 private const val PULLUP_BAR_SINGLE_ASSET_PATH = "${ASSET_PREFIX}models/pullup_bar_single.glb"
+private const val OLYMPIC_FLAT_BENCH_ASSET_PATH = "${ASSET_PREFIX}equipment/olympic-flat-bench.glbz"
+private const val OLYMPIC_INCLINE_BENCH_ASSET_PATH = "${ASSET_PREFIX}equipment/olympic-incline-bench.glbz"
 private const val ADJUSTABLE_BENCH_ASSET_PATH = "${ASSET_PREFIX}equipment/adjustable-bench.glbz"
+private const val MILITARY_BENCH_ASSET_PATH = "${ASSET_PREFIX}equipment/military-bench.glbz"
 private const val PREACHER_CURL_BENCH_ASSET_PATH = "${ASSET_PREFIX}equipment/preacher-curl-bench.glbz"
 private const val CABLE_COLUMN_BASE_ASSET_PATH = "${ASSET_PREFIX}models/cable_column_base.glbz"
 private const val CABLE_CROSSOVER_BASE_ASSET_PATH = "${ASSET_PREFIX}models/cable_crossover_base.glbz"
@@ -124,28 +129,35 @@ private data class Form3DFraming(
 
 private val FLOOR_BODYWEIGHT_TOKENS = listOf(
     "pushup",
+    "push_up",
     "plank",
     "crunch",
     "sit_up",
     "situp",
     "mountain_climber",
-    "glute_bridge",
+    "bridge",
     "superman",
     "flutter_kick",
     "leg_raise",
+    "hip_raise",
+    "scissor_kick",
+    "leg_lift",
+    "air_bike",
     "russian_twist",
     "dead_bug",
     "bird_dog",
     "hollow",
     "v_up",
     "hip_thrust",
-    "pike_pushup",
-    "diamond_pushup",
-    "burpee",
+    "heel_toucher",
+    "toe_toucher",
+    "glute_kickback",
+    "body_up",
 )
 
 internal fun isFloorBodyweightExercise(id: String): Boolean {
     val lower = id.lowercase()
+    if (lower.contains("handstand") || lower.contains("burpee")) return false
     return FLOOR_BODYWEIGHT_TOKENS.any { lower.contains(it) }
 }
 
@@ -161,7 +173,23 @@ private fun framingFor(spec: Form3DExerciseSpec): Form3DFraming = when {
         spec.propPlacement.propType == ScenePropType.CABLE_COLUMN_LYING_CURL ||
         spec.propPlacement.propType == ScenePropType.CABLE_COLUMN_KNEELING_TRICEPS_EXT ||
         spec.propPlacement.propType == ScenePropType.OLYMPIC_FLAT_BENCH ||
-        spec.propPlacement.propType == ScenePropType.FLAT_BENCH_LYING_LEG_RAISE
+        spec.propPlacement.propType == ScenePropType.FLAT_BENCH_LYING_LEG_RAISE ||
+        spec.propPlacement.propType == ScenePropType.DUMBBELL_BENCH_PRESS ||
+        spec.propPlacement.propType == ScenePropType.DUMBBELL_FLYES ||
+        spec.propPlacement.propType == ScenePropType.INCLINE_DUMBBELL_PRESS ||
+        spec.propPlacement.propType == ScenePropType.ONE_ARM_DUMBBELL_ROW ||
+        spec.propPlacement.propType == ScenePropType.DUMBBELL_SHOULDER_PRESS ||
+        spec.propPlacement.propType == ScenePropType.ARNOLD_DUMBBELL_PRESS ||
+        spec.propPlacement.propType == ScenePropType.REVERSE_FLYES ||
+        spec.propPlacement.propType == ScenePropType.CONCENTRATION_CURLS ||
+        spec.propPlacement.propType == ScenePropType.LYING_DUMBBELL_TRICEP_EXTENSION ||
+        spec.propPlacement.propType == ScenePropType.BARBELL_BENCH_PRESS_MEDIUM_GRIP ||
+        spec.propPlacement.propType == ScenePropType.BARBELL_INCLINE_BENCH_PRESS_MEDIUM_GRIP ||
+        spec.propPlacement.propType == ScenePropType.CLOSE_GRIP_BARBELL_BENCH_PRESS ||
+        spec.propPlacement.propType == ScenePropType.BARBELL_HIP_THRUST ||
+        spec.propPlacement.propType == ScenePropType.BARBELL_GLUTE_BRIDGE ||
+        spec.propPlacement.propType == ScenePropType.LEG_PRESS ||
+        spec.propPlacement.propType == ScenePropType.LEG_EXTENSIONS
     -> Form3DFraming(scale = 1.0f, shiftY = 0f)
     spec.propPlacement.propType == ScenePropType.CABLE_COLUMN_TRICEPS_PUSHDOWN ||
         spec.propPlacement.propType == ScenePropType.CABLE_COLUMN_TRICEPS_ROPE ||
@@ -173,15 +201,26 @@ private fun framingFor(spec: Form3DExerciseSpec): Form3DFraming = when {
         spec.propPlacement.propType == ScenePropType.CABLE_COLUMN_TRICEPS_OVERHEAD_ROPE ||
         spec.propPlacement.propType == ScenePropType.CABLE_COLUMN_HAMMER_CURLS_ROPE ||
         spec.propPlacement.propType == ScenePropType.DEPTH_JUMP_RIG ||
-        spec.propPlacement.propType == ScenePropType.SUSPENDED_RACK
+        spec.propPlacement.propType == ScenePropType.SUSPENDED_RACK ||
+        spec.propPlacement.propType == ScenePropType.PARALLEL_DIP_BARS ||
+        spec.propPlacement.propType == ScenePropType.DUMBBELL_FLOOR_PRESS ||
+        spec.propPlacement.propType == ScenePropType.SIDE_LATERAL_RAISE ||
+        spec.propPlacement.propType == ScenePropType.BARBELL_SQUAT ||
+        spec.propPlacement.propType == ScenePropType.FRONT_BARBELL_SQUAT ||
+        spec.propPlacement.propType == ScenePropType.BARBELL_DEADLIFT ||
+        spec.propPlacement.propType == ScenePropType.ROMANIAN_DEADLIFT ||
+        spec.propPlacement.propType == ScenePropType.SUMO_DEADLIFT ||
+        spec.propPlacement.propType == ScenePropType.BENT_OVER_BARBELL_ROW ||
+        spec.propPlacement.propType == ScenePropType.STANDING_MILITARY_PRESS ||
+        spec.propPlacement.propType == ScenePropType.BARBELL_SHRUG
     -> Form3DFraming(scale = 1.12f, shiftY = 0f)
     else -> Form3DFraming(scale = 1.32f, shiftY = 0f)
 }
 
-private fun primaryPropAssetPath(propType: ScenePropType): String? = when (propType) {
+internal fun primaryPropAssetPath(propType: ScenePropType): String? = when (propType) {
     ScenePropType.PLYO_BOX -> "${ASSET_PREFIX}models/plyo_box.glb"
     ScenePropType.UPRIGHT_DUMBBELL -> "${ASSET_PREFIX}models/upright_dumbbell.glb"
-    ScenePropType.OLYMPIC_FLAT_BENCH -> "${ASSET_PREFIX}equipment/olympic-flat-bench.glbz"
+    ScenePropType.OLYMPIC_FLAT_BENCH -> OLYMPIC_FLAT_BENCH_ASSET_PATH
     ScenePropType.EXERCISE_BALL -> "${ASSET_PREFIX}models/exercise_ball.glb"
     ScenePropType.KETTLEBELL -> "${ASSET_PREFIX}equipment/kettlebells.glbz"
     ScenePropType.DEPTH_JUMP_RIG -> "${ASSET_PREFIX}models/depth_jump_rig.glb"
@@ -218,19 +257,67 @@ private fun primaryPropAssetPath(propType: ScenePropType): String? = when (propT
     ScenePropType.DUMBBELL_SEATED_ONE_LEG_CALF_RAISE -> "${ASSET_PREFIX}models/dumbbell_seated_one_leg_calf_raise_rig.glbz"
     ScenePropType.DONKEY_CALF_RAISES -> "${ASSET_PREFIX}models/donkey_calf_raises_rig.glbz"
     ScenePropType.FLAT_BENCH_LYING_LEG_RAISE -> "${ASSET_PREFIX}models/flat_bench_lying_leg_raise_rig.glbz"
+    ScenePropType.DUMBBELL_SIDE_BEND -> "${ASSET_PREFIX}models/dumbbell_side_bend_rig.glbz"
+    ScenePropType.PARALLEL_DIP_BARS -> "${ASSET_PREFIX}models/parallel_dip_bars.glbz"
+    ScenePropType.DUMBBELL_BENCH_PRESS -> "${ASSET_PREFIX}models/dumbbell_bench_press_rig.glbz"
+    ScenePropType.DUMBBELL_FLOOR_PRESS -> "${ASSET_PREFIX}models/dumbbell_floor_press_rig.glbz"
+    ScenePropType.DUMBBELL_FLYES -> "${ASSET_PREFIX}models/dumbbell_flyes_rig.glbz"
+    ScenePropType.INCLINE_DUMBBELL_PRESS -> "${ASSET_PREFIX}models/incline_dumbbell_press_rig.glbz"
+    ScenePropType.ONE_ARM_DUMBBELL_ROW -> "${ASSET_PREFIX}models/one_arm_dumbbell_row_rig.glbz"
+    ScenePropType.BENT_OVER_TWO_DUMBBELL_ROW -> "${ASSET_PREFIX}models/bent_over_two_dumbbell_row_rig.glbz"
+    ScenePropType.STIFF_LEGGED_DUMBBELL_DEADLIFT -> "${ASSET_PREFIX}models/stiff_legged_dumbbell_deadlift_rig.glbz"
+    ScenePropType.DUMBBELL_SHRUG -> "${ASSET_PREFIX}models/dumbbell_shrug_rig.glbz"
+    ScenePropType.DUMBBELL_SHOULDER_PRESS -> "${ASSET_PREFIX}models/dumbbell_shoulder_press_rig.glbz"
+    ScenePropType.STANDING_DUMBBELL_PRESS -> "${ASSET_PREFIX}models/standing_dumbbell_press_rig.glbz"
+    ScenePropType.ARNOLD_DUMBBELL_PRESS -> "${ASSET_PREFIX}models/arnold_dumbbell_press_rig.glbz"
+    ScenePropType.SIDE_LATERAL_RAISE -> "${ASSET_PREFIX}models/side_lateral_raise_rig.glbz"
+    ScenePropType.FRONT_DUMBBELL_RAISE -> "${ASSET_PREFIX}models/front_dumbbell_raise_rig.glbz"
+    ScenePropType.REVERSE_FLYES -> "${ASSET_PREFIX}models/reverse_flyes_rig.glbz"
+    ScenePropType.DUMBBELL_BICEP_CURL -> "${ASSET_PREFIX}models/dumbbell_bicep_curl_rig.glbz"
+    ScenePropType.DUMBBELL_ALTERNATE_BICEP_CURL -> "${ASSET_PREFIX}models/dumbbell_alternate_bicep_curl_rig.glbz"
+    ScenePropType.HAMMER_CURLS -> "${ASSET_PREFIX}models/hammer_curls_rig.glbz"
+    ScenePropType.CONCENTRATION_CURLS -> "${ASSET_PREFIX}models/concentration_curls_rig.glbz"
+    ScenePropType.STANDING_DUMBBELL_TRICEPS_EXTENSION -> "${ASSET_PREFIX}models/standing_dumbbell_triceps_extension_rig.glbz"
+    ScenePropType.TRICEP_DUMBBELL_KICKBACK -> "${ASSET_PREFIX}models/tricep_dumbbell_kickback_rig.glbz"
+    ScenePropType.LYING_DUMBBELL_TRICEP_EXTENSION -> "${ASSET_PREFIX}models/lying_dumbbell_tricep_extension_rig.glbz"
+    ScenePropType.BARBELL_BENCH_PRESS_MEDIUM_GRIP -> "${ASSET_PREFIX}models/barbell_bench_press_medium_grip_rig.glbz"
+    ScenePropType.BARBELL_INCLINE_BENCH_PRESS_MEDIUM_GRIP -> "${ASSET_PREFIX}models/barbell_incline_bench_press_medium_grip_rig.glbz"
+    ScenePropType.CLOSE_GRIP_BARBELL_BENCH_PRESS -> "${ASSET_PREFIX}models/close_grip_barbell_bench_press_rig.glbz"
+    ScenePropType.BARBELL_SQUAT -> "${ASSET_PREFIX}models/barbell_squat_rig.glbz"
+    ScenePropType.FRONT_BARBELL_SQUAT -> "${ASSET_PREFIX}models/front_barbell_squat_rig.glbz"
+    ScenePropType.BARBELL_DEADLIFT -> "${ASSET_PREFIX}models/barbell_deadlift_rig.glbz"
+    ScenePropType.ROMANIAN_DEADLIFT -> "${ASSET_PREFIX}models/romanian_deadlift_rig.glbz"
+    ScenePropType.SUMO_DEADLIFT -> "${ASSET_PREFIX}models/sumo_deadlift_rig.glbz"
+    ScenePropType.BENT_OVER_BARBELL_ROW -> "${ASSET_PREFIX}models/bent_over_barbell_row_rig.glbz"
+    ScenePropType.STANDING_MILITARY_PRESS -> "${ASSET_PREFIX}models/standing_military_press_rig.glbz"
+    ScenePropType.BARBELL_HIP_THRUST -> "${ASSET_PREFIX}models/barbell_hip_thrust_rig.glbz"
+    ScenePropType.BARBELL_GLUTE_BRIDGE -> "${ASSET_PREFIX}models/barbell_glute_bridge_rig.glbz"
+    ScenePropType.BARBELL_SHRUG -> "${ASSET_PREFIX}models/barbell_shrug_rig.glbz"
+    ScenePropType.LEG_PRESS -> "${ASSET_PREFIX}models/leg_press_rig.glbz"
+    ScenePropType.LEG_EXTENSIONS -> "${ASSET_PREFIX}models/leg_extensions_rig.glbz"
     ScenePropType.NONE,
     ScenePropType.WALL_PULL_UP_BAR,
     -> null
 }
 
-private fun secondaryPropAssetPath(propType: ScenePropType): String? = when (propType) {
+internal fun secondaryPropAssetPath(propType: ScenePropType): String? = when (propType) {
     ScenePropType.CABLE_COLUMN_LYING_CURL -> CABLE_COLUMN_BASE_ASSET_PATH
     ScenePropType.CABLE_CROSSOVER_HIGH_CURLS -> CABLE_CROSSOVER_BASE_ASSET_PATH
+    ScenePropType.BARBELL_BENCH_PRESS_MEDIUM_GRIP,
+    ScenePropType.CLOSE_GRIP_BARBELL_BENCH_PRESS,
+    -> OLYMPIC_FLAT_BENCH_ASSET_PATH
+    ScenePropType.BARBELL_INCLINE_BENCH_PRESS_MEDIUM_GRIP -> OLYMPIC_INCLINE_BENCH_ASSET_PATH
     else -> null
 }
 
-private fun tertiaryPropAssetPath(propType: ScenePropType): String? = when (propType) {
-    ScenePropType.CABLE_COLUMN_INCLINE_TRICEPS_EXT -> ADJUSTABLE_BENCH_ASSET_PATH
+internal fun tertiaryPropAssetPath(propType: ScenePropType): String? = when (propType) {
+    ScenePropType.CABLE_COLUMN_INCLINE_TRICEPS_EXT,
+    ScenePropType.INCLINE_DUMBBELL_PRESS,
+    ScenePropType.REVERSE_FLYES,
+    -> ADJUSTABLE_BENCH_ASSET_PATH
+    ScenePropType.DUMBBELL_SHOULDER_PRESS,
+    ScenePropType.ARNOLD_DUMBBELL_PRESS,
+    -> MILITARY_BENCH_ASSET_PATH
     ScenePropType.CABLE_COLUMN_PREACHER_CURL -> PREACHER_CURL_BENCH_ASSET_PATH
     else -> null
 }
@@ -272,7 +359,10 @@ private class Form3DTurntableState {
     var yawRadians: Float = -0.78f
     var framingScale: Float = 1.32f
     var framingShiftY: Float = -0.04f
+    var downX: Float = 0f
+    var downY: Float = 0f
     var lastTouchX: Float = 0f
+    var dragLockedHorizontal: Boolean? = null
     var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
 }
 
@@ -346,7 +436,7 @@ private fun computeAutoCenterShiftY(
     val safeIdx = if (animCount > 0) animationIndex.coerceIn(0, animCount - 1) else -1
     val duration = if (safeIdx >= 0) animator!!.getAnimationDuration(safeIdx) else 0f
     val sampleTimes = if (safeIdx >= 0 && duration > 0.05f) {
-        floatArrayOf(0f, duration * 0.25f, duration * 0.5f)
+        floatArrayOf(0f, duration * 0.25f, duration * 0.5f, duration * 0.75f)
     } else {
         floatArrayOf(0f)
     }
@@ -1154,13 +1244,36 @@ fun ZyqonForm3DViewer(
                         when (event.actionMasked) {
                             MotionEvent.ACTION_DOWN -> {
                                 turntable.activePointerId = event.getPointerId(0)
+                                turntable.downX = event.x
+                                turntable.downY = event.y
                                 turntable.lastTouchX = event.x
-                                view.parent?.requestDisallowInterceptTouchEvent(true)
+                                turntable.dragLockedHorizontal = null
                             }
                             MotionEvent.ACTION_MOVE -> {
                                 val idx = event.findPointerIndex(turntable.activePointerId)
                                 if (idx >= 0) {
+                                    if (turntable.dragLockedHorizontal == false) {
+                                        return@setOnTouchListener false
+                                    }
                                     val x = event.getX(idx)
+                                    val y = event.getY(idx)
+                                    if (turntable.dragLockedHorizontal == null) {
+                                        val touchSlop = ViewConfiguration.get(view.context).scaledTouchSlop.toFloat()
+                                        val totalDx = abs(x - turntable.downX)
+                                        val totalDy = abs(y - turntable.downY)
+                                        if (totalDx < touchSlop && totalDy < touchSlop) {
+                                            return@setOnTouchListener true
+                                        }
+                                        if (totalDx >= totalDy) {
+                                            turntable.dragLockedHorizontal = true
+                                            turntable.lastTouchX = x
+                                            view.parent?.requestDisallowInterceptTouchEvent(true)
+                                        } else {
+                                            turntable.dragLockedHorizontal = false
+                                            view.parent?.requestDisallowInterceptTouchEvent(false)
+                                            return@setOnTouchListener false
+                                        }
+                                    }
                                     val dx = x - turntable.lastTouchX
                                     turntable.lastTouchX = x
                                     val minYaw = turntable.baseYawRadians - MAX_YAW_OFFSET_RAD
@@ -1178,6 +1291,7 @@ fun ZyqonForm3DViewer(
                             MotionEvent.ACTION_CANCEL,
                             -> {
                                 turntable.activePointerId = MotionEvent.INVALID_POINTER_ID
+                                turntable.dragLockedHorizontal = null
                                 view.parent?.requestDisallowInterceptTouchEvent(false)
                                 if (event.actionMasked == MotionEvent.ACTION_UP) {
                                     view.performClick()

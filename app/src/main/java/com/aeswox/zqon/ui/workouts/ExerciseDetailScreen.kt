@@ -21,12 +21,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -35,6 +38,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,6 +82,10 @@ import com.aeswox.zqon.ui.components.ZyqonSectionEyebrow
 import com.aeswox.zqon.ui.components.ZyqonSheetContainer
 import com.aeswox.zqon.ui.components.ZyqonSubscreenHeader
 import com.aeswox.zqon.ui.components.isLandscapeTwoPane
+import com.aeswox.zqon.ui.session.ScenePropType
+import com.aeswox.zqon.ui.session.ZyqonForm3DCatalog
+import com.aeswox.zqon.ui.session.ZyqonForm3DViewer
+import com.aeswox.zqon.ui.session.isFloorBodyweightExercise
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 
@@ -128,6 +136,10 @@ fun ExerciseDetailScreen(
     var pose by rememberSaveable(exercise.id) {
         mutableStateOf(ZyqonMuscleCatalog.preferredPoseForMuscles(primaryMuscles))
     }
+    val form3D = remember(exercise.id) { ZyqonForm3DCatalog.findById(exercise.id) }
+    var show3DForm by rememberSaveable(exercise.id) { mutableStateOf(form3D != null) }
+    var is3DPlaying by rememberSaveable(exercise.id) { mutableStateOf(true) }
+    val is3DVisible = show3DForm && form3D != null
     var activeSheet by remember { mutableStateOf<ExerciseDetailSheet?>(null) }
     val detailHazeState = remember { HazeState() }
     val customMenuItems = buildList {
@@ -203,37 +215,120 @@ fun ExerciseDetailScreen(
                 )
             }
 
-            val bodyHero: @Composable (Dp, Dp) -> Unit = { figHeight, mapHeight ->
+            val bodyHero: @Composable (Dp, Dp, Boolean) -> Unit = { figHeight, mapHeight, heroVisible ->
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
-                    ZyqonBodyVisual(
-                        gender = athleteGender,
-                        visualStyle = bodyVisualStyle,
-                        pose = pose,
-                        activations = activations,
-                        accessibleSummary = "${exercise.name} movement visual targeting ${exercise.muscles.joinToString(", ")}",
-                        figureHeight = figHeight,
-                        muscleMapHeight = mapHeight,
-                        interactive = bodyVisualStyle == BodyVisualStyle.MuscleMap,
-                    )
-
-                    if (bodyVisualStyle == BodyVisualStyle.MuscleMap) {
-                        ZyqonCompactActionPill(
-                            label = if (pose == AthletePose.Front) "Front" else "Back",
-                            icon = ZyqonIcons.SwapHoriz,
-                            onClick = {
-                                pose = if (pose == AthletePose.Front) AthletePose.Back else AthletePose.Front
-                            },
+                    if (is3DVisible) {
+                        val isFloor3D = form3D.propPlacement.propType == ScenePropType.NONE &&
+                            isFloorBodyweightExercise(form3D.id)
+                        val viewerHeight = if (isFloor3D) minOf(mapHeight, 260.dp) else mapHeight
+                        ZyqonForm3DViewer(
+                            spec = form3D,
+                            isPlaying = is3DPlaying && heroVisible && activeSheet == null,
+                            contentDescriptionText = "${exercise.name} 3D form guide",
                             modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                .minimumInteractiveComponentSize()
-                                .semantics {
-                                    contentDescription = "Switch to ${if (pose == AthletePose.Front) "back" else "front"} muscle view"
-                                }
-                                .testTag("exercise_detail_pose_toggle"),
+                                .fillMaxWidth()
+                                .height(viewerHeight)
+                                .testTag("exercise_detail_3d_viewer"),
                         )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .align(Alignment.BottomCenter),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            ZyqonCompactActionPill(
+                                label = if (is3DPlaying) "Pause" else "Play",
+                                icon = if (is3DPlaying) ZyqonIcons.Pause else ZyqonIcons.Play,
+                                onClick = { is3DPlaying = !is3DPlaying },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .semantics {
+                                        contentDescription = if (is3DPlaying) "Pause 3D animation" else "Play 3D animation"
+                                    }
+                                    .testTag("exercise_detail_3d_play_toggle"),
+                            )
+                            ZyqonCompactActionPill(
+                                label = "Map",
+                                icon = ZyqonIcons.BodyMap,
+                                onClick = { show3DForm = false },
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .semantics {
+                                        contentDescription = "Switch to muscle map"
+                                    }
+                                    .testTag("exercise_detail_3d_toggle"),
+                            )
+                        }
+                    } else {
+                        ZyqonBodyVisual(
+                            gender = athleteGender,
+                            visualStyle = bodyVisualStyle,
+                            pose = pose,
+                            activations = activations,
+                            accessibleSummary = "${exercise.name} movement visual targeting ${exercise.muscles.joinToString(", ")}",
+                            figureHeight = figHeight,
+                            muscleMapHeight = mapHeight,
+                            interactive = bodyVisualStyle == BodyVisualStyle.MuscleMap,
+                        )
+
+                        if (form3D != null) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .align(Alignment.BottomCenter),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (bodyVisualStyle == BodyVisualStyle.MuscleMap) {
+                                    ZyqonCompactActionPill(
+                                        label = if (pose == AthletePose.Front) "Front" else "Back",
+                                        icon = ZyqonIcons.SwapHoriz,
+                                        onClick = {
+                                            pose = if (pose == AthletePose.Front) AthletePose.Back else AthletePose.Front
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .semantics {
+                                                contentDescription = "Switch to ${if (pose == AthletePose.Front) "back" else "front"} muscle view"
+                                            }
+                                            .testTag("exercise_detail_pose_toggle"),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.size(1.dp))
+                                }
+                                ZyqonCompactActionPill(
+                                    label = "3D",
+                                    icon = ZyqonIcons.Cube3D,
+                                    onClick = { show3DForm = true },
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .semantics {
+                                            contentDescription = "Switch to 3D form animation"
+                                        }
+                                        .testTag("exercise_detail_3d_toggle"),
+                                )
+                            }
+                        } else if (bodyVisualStyle == BodyVisualStyle.MuscleMap) {
+                            ZyqonCompactActionPill(
+                                label = if (pose == AthletePose.Front) "Front" else "Back",
+                                icon = ZyqonIcons.SwapHoriz,
+                                onClick = {
+                                    pose = if (pose == AthletePose.Front) AthletePose.Back else AthletePose.Front
+                                },
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .minimumInteractiveComponentSize()
+                                    .semantics {
+                                        contentDescription = "Switch to ${if (pose == AthletePose.Front) "back" else "front"} muscle view"
+                                    }
+                                    .testTag("exercise_detail_pose_toggle"),
+                            )
+                        }
                     }
                 }
             }
@@ -539,7 +634,7 @@ fun ExerciseDetailScreen(
                                 .padding(bottom = FrostedSpacing.sm),
                             contentAlignment = Alignment.Center,
                         ) {
-                            bodyHero(figHeight, mapHeight)
+                            bodyHero(figHeight, mapHeight, true)
                         }
                         Column(
                             modifier = Modifier
@@ -579,99 +674,92 @@ fun ExerciseDetailScreen(
                     }
                 }
             } else {
+                val portraitScrollState = rememberScrollState()
+                val density = LocalDensity.current
+                val heroCutoffPx = with(density) { 420.dp.roundToPx() }
+                val isPortraitHeroVisible by remember(portraitScrollState, heroCutoffPx) {
+                    derivedStateOf { portraitScrollState.value < heroCutoffPx }
+                }
                 Column(
                     modifier = Modifier.fillMaxSize(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    LazyColumn(
+                    Column(
                         modifier = Modifier
-                            .physicsBounceOverscroll()
                             .weight(1f)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .physicsBounceOverscroll()
+                            .verticalScroll(portraitScrollState)
+                            .padding(
+                                top = FrostedSpacing.sm,
+                                bottom = FrostedSpacing.lg,
+                            ),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        contentPadding = PaddingValues(
-                            top = FrostedSpacing.sm,
-                            bottom = FrostedSpacing.lg,
-                        ),
                         verticalArrangement = Arrangement.spacedBy(FrostedSpacing.md),
                     ) {
-                        item(key = "exercise_header") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = ZyqonContentMaxWidth)
-                                    .padding(horizontal = FrostedSpacing.pageGutter),
-                            ) {
-                                exerciseHeader()
-                            }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(horizontal = FrostedSpacing.pageGutter),
+                        ) {
+                            exerciseHeader()
                         }
 
-                        item(key = "exercise_visual") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = ZyqonContentMaxWidth)
-                                    .padding(horizontal = FrostedSpacing.pageGutter),
-                            ) {
-                                bodyHero(200.dp, 368.dp)
-                            }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(horizontal = FrostedSpacing.pageGutter),
+                        ) {
+                            bodyHero(200.dp, 368.dp, isPortraitHeroVisible)
                         }
 
-                        item(key = "exercise_tags") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = ZyqonContentMaxWidth)
-                                    .padding(horizontal = FrostedSpacing.pageGutter),
-                            ) {
-                                tagsSection()
-                            }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(horizontal = FrostedSpacing.pageGutter),
+                        ) {
+                            tagsSection()
                         }
 
-                        item(key = "exercise_pb_card") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = ZyqonContentMaxWidth)
-                                    .padding(horizontal = FrostedSpacing.pageGutter),
-                            ) {
-                                pbCard()
-                            }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(horizontal = FrostedSpacing.pageGutter),
+                        ) {
+                            pbCard()
                         }
 
                         if (strengthCurve != null) {
-                            item(key = "exercise_strength_curve") {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .widthIn(max = ZyqonContentMaxWidth)
-                                        .padding(horizontal = FrostedSpacing.pageGutter),
-                                ) {
-                                    strengthCurveCard()
-                                }
-                            }
-                        }
-
-                        item(key = "exercise_cues_card") {
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .widthIn(max = ZyqonContentMaxWidth)
                                     .padding(horizontal = FrostedSpacing.pageGutter),
                             ) {
-                                cuesCard()
+                                strengthCurveCard()
                             }
                         }
 
-                        item(key = "exercise_note_card") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = ZyqonContentMaxWidth)
-                                    .padding(horizontal = FrostedSpacing.pageGutter),
-                            ) {
-                                noteCard()
-                            }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(horizontal = FrostedSpacing.pageGutter),
+                        ) {
+                            cuesCard()
+                        }
+
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .widthIn(max = ZyqonContentMaxWidth)
+                                .padding(horizontal = FrostedSpacing.pageGutter),
+                        ) {
+                            noteCard()
                         }
                     }
 

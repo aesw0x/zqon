@@ -1237,6 +1237,10 @@ class ZyqonAppStore(
         }
     }
 
+    fun clearWeeklyDayExercises(dayKey: String) {
+        updateAndPersist { current -> clearWeeklyDayExercisesState(current, dayKey) }
+    }
+
     fun toggleSupersetWithNextInWeeklyDay(dayKey: String, index: Int) {
         updateAndPersist { current ->
             current.copy(
@@ -2211,16 +2215,7 @@ class ZyqonAppStore(
         exercises: List<PlannedExercise>,
         exerciseLookup: (String) -> ExerciseDefinition?,
         isRest: Boolean,
-    ): String {
-        val summary = exercises
-            .mapNotNull { exerciseLookup(it.exerciseId) }
-            .flatMap { it.primaryMuscles.ifEmpty { it.muscles.take(1) } }
-            .distinct()
-            .take(2)
-            .joinToString(" & ")
-            .ifEmpty { if (isRest) "Recovery" else "Full Body" }
-        return "$fullName · $summary"
-    }
+    ): String = buildWeeklyFocusLabel(fullName, exercises, exerciseLookup, isRest)
 
     private fun reconcileDerivedFields(
         state: ZyqonAppState,
@@ -3872,3 +3867,36 @@ class ZyqonAppStore(
         }
     }
 }
+
+private fun buildWeeklyFocusLabel(
+    fullName: String,
+    exercises: List<PlannedExercise>,
+    exerciseLookup: (String) -> ExerciseDefinition?,
+    isRest: Boolean,
+): String {
+    val summary = exercises
+        .mapNotNull { exerciseLookup(it.exerciseId) }
+        .flatMap { it.primaryMuscles.ifEmpty { it.muscles.take(1) } }
+        .distinct()
+        .take(2)
+        .joinToString(" & ")
+        .ifEmpty { if (isRest) "Recovery" else "Full Body" }
+    return "$fullName · $summary"
+}
+
+internal fun clearWeeklyDayExercisesState(current: ZyqonAppState, dayKey: String): ZyqonAppState =
+    current.copy(
+        weeklySplit = current.weeklySplit.map { day ->
+            if (day.key == dayKey) {
+                day.copy(
+                    exercises = emptyList(),
+                    focusLabel = buildWeeklyFocusLabel(day.fullName, emptyList(), current::exerciseById, isRest = true),
+                    durationMinutes = 0,
+                    isRecoveryOrRest = true,
+                    ctaLabel = "Start Recovery",
+                )
+            } else {
+                day
+            }
+        },
+    )

@@ -36,6 +36,13 @@ object ZyqonFoodSearch {
         "tandoori", "moong", "uttapam", "medu", "samosa", "pav", "chole", "curd",
         "paneer", "besan", "roti", "chapati", "chapathi", "biryani", "ghee",
         "buttermilk", "khichdi", "rajma", "lassi", "chai", "dahi", "raita", "naan",
+        "thattu", "chutney", "chammanthi", "pathiri", "kallappam", "vellayappam",
+        "avial", "aviyal", "thoran", "mezhukkupuratti", "moru", "pulissery",
+        "parippu", "cherupayar", "olan", "kalan", "erissery", "pachadi", "theeyal",
+        "kappa", "pappadam", "kanji", "matta", "meen", "chemmeen", "mutta",
+        "pazham", "unniyappam", "kozhukatta", "vattayappam", "ullivada", "upperi",
+        "payasam", "pradhaman", "kattan", "sulaimani", "pongal", "poori", "kothu",
+        "alfaham", "mandi", "kuzhimandi", "rava", "ishtu", "nadan",
     )
 
     fun isCuratedStaple(item: FoodCatalogItem): Boolean =
@@ -119,8 +126,29 @@ object ZyqonFoodSearch {
     private fun expandAliases(token: String): List<String> = when (token) {
         "chiken", "chickn", "chkn" -> listOf("chicken")
         "panner", "panir" -> listOf("paneer")
-        "dosa", "dosai" -> listOf("dosa", "dosai")
+        "dosa", "dosai", "dhosa" -> listOf("dosa", "dosai")
         "idly", "idli" -> listOf("idli", "idly")
+        "aappam", "appam", "palappam", "vellayappam" -> listOf("appam", "kallappam", "vellayappam")
+        "idiyappam", "idiyapppam", "idiappam", "noolappam" -> listOf("idiyappam", "noolappam")
+        "puttu", "pittu" -> listOf("puttu")
+        "chutney", "chutni", "chammanthi", "chamanthi" -> listOf("chutney", "chammanthi")
+        "avial", "aviyal" -> listOf("avial", "aviyal")
+        "kappa", "tapioca" -> listOf("kappa", "tapioca")
+        "meen" -> listOf("meen", "fish")
+        "kozhi" -> listOf("kozhi", "chicken")
+        "mutta" -> listOf("mutta", "egg")
+        "chaya" -> listOf("chaya", "chai", "tea")
+        "payar", "cherupayar" -> listOf("cherupayar", "payar", "moong")
+        "upperi" -> listOf("upperi", "banana", "chips")
+        "ethakka", "pazhampori" -> listOf("pazham", "pori", "banana")
+        "parippuvada" -> listOf("parippu", "vada")
+        "alfaham", "alfam" -> listOf("alfaham", "faham")
+        "kuzhimandi", "mandi" -> listOf("mandi", "kuzhimandi")
+        "thattudosa" -> listOf("thattu", "dosa")
+        "pappad", "pappadam", "papad" -> listOf("pappadam", "papad")
+        "stew", "ishtu" -> listOf("stew", "ishtu")
+        "pulissery", "pulisseri", "moru" -> listOf("moru", "pulissery")
+        "poori", "puri" -> listOf("poori", "puri")
         "biriyani", "biryani", "briyani" -> listOf("biryani", "biriyani")
         "roti", "chapati", "chapathi", "chappathi", "phulka" -> listOf("roti", "chapati", "chapathi", "phulka")
         "parota", "parotta", "porotta", "paratha" -> listOf("paratha", "parota", "parotta", "porotta")

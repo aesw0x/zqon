@@ -470,6 +470,22 @@ fun CreateWorkoutScreen(
                 )
                 editingPlanned = null
             },
+            onRemove = {
+                val nextExercises = normalizeSupersetGroups(draft.exercises.filterNot { it.id == planned.id })
+                val nextMuscles = if (!draft.musclesManuallyEdited && library.isNotEmpty()) {
+                    ZyqonMuscleCatalog.mapToRoutineTargetMuscles(nextExercises, library)
+                } else {
+                    draft.selectedMuscles
+                }
+                onUpdateDraft(
+                    draft.copy(
+                        exercises = nextExercises,
+                        selectedMuscles = nextMuscles,
+                    ),
+                )
+                editingPlanned = null
+            },
+            removeLabel = "Remove from Workout",
         )
     }
 
